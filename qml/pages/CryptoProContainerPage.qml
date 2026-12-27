@@ -34,6 +34,9 @@ Page {
 
     property int providerType: 80
     property bool attempted: false
+    property int scanBeforeWrite: -1
+    property bool readingKeys: false
+    property string deviceError: ""
     property bool returnedToList: false
     // NFC: мастер завершился успехом — возвращаемся к списку, когда форма снова
     // станет активной (пока мастер сверху, pageStack трогать нельзя).
@@ -73,7 +76,7 @@ Page {
             return
         page.returnedToList = true
         if (page.objectsPage)
-            page.objectsPage.writeResultShown = true
+            page.objectsPage.containerMessage = cryptoProSession.createResult
         pageStack.pop()
     }
 
@@ -100,34 +103,48 @@ Page {
             acceptText: qsTr("Create")
         })
         pad.entered.connect(function(pin) {
+            if (!tokenSession.usbReaderSelected(page.readerName)) {
+                page.deviceError = qsTr("Reconnect the selected device.")
+                return
+            }
+            page.deviceError = ""
+            page.scanBeforeWrite = cryptoProSession.scanSerial
             page.attempted = true
             cryptoProSession.createContainer(page.readerName, name,
                                              page.providerType, pin)
         })
     }
 
-    // Успех — возвращаемся к списку объектов, результат показывается там.
-    Connections {
-        target: cryptoProSession
-        onChanged: {
-            if (page.status !== PageStatus.Active || !page.attempted)
+    // Чтение CAPI запускает CryptoProSession. Вход USB сохраняется,
+    // поэтому после чтения CAPI обновляем также ключи PKCS#11.
+    function finishUsb() {
+        if (page.status !== PageStatus.Active || !page.attempted || page.returnedToList
+                || cryptoProSession.createBusy || cryptoProSession.createOutcome !== 1
+                || cryptoProSession.busy || cryptoProSession.scanSerial === page.scanBeforeWrite
+                || tokenSession.busy)
+            return
+        if (!page.readingKeys && tokenSession.loggedIn) {
+            page.readingKeys = true
+            tokenSession.refreshUsbObjects()
+            if (tokenSession.busy)
                 return
-            if (!cryptoProSession.createBusy && cryptoProSession.createOutcome === 1) {
-                // Набор контейнеров на носителе изменился, а список объектов
-                // берёт их из результата прошлого прохода — без перечитывания
-                // новый контейнер появился бы только после переподключения
-                // устройства. По NFC перечитывание делает мастер, в том же
-                // поднесении; сюда попадает только путь USB.
-                cryptoProSession.refresh()
-                page.goToList()
-            }
         }
+        page.goToList()
     }
 
-    // NFC: мастер закрыли после успеха → форма снова активна → к списку.
+    Connections {
+        target: cryptoProSession
+        onChanged: page.finishUsb()
+    }
+    Connections {
+        target: tokenSession
+        onChanged: page.finishUsb()
+    }
     onStatusChanged: {
         if (status === PageStatus.Active && page.pendingReturn)
             page.goToList()
+        else
+            page.finishUsb()
     }
 
     SilicaFlickable {
@@ -189,7 +206,7 @@ Page {
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 wrapMode: Text.Wrap
-                text: qsTr("The private key is generated inside the device and is not exportable. If the key pair cannot be created, the container is removed automatically.")
+                text: qsTr("The private key is generated inside the device and is not exportable. If generation fails, the app attempts to remove the container. Check the device after an interruption.")
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeExtraSmall
             }
@@ -197,7 +214,7 @@ Page {
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: cryptoProSession.createBusy ? qsTr("Creating…") : qsTr("Create container")
-                enabled: !cryptoProSession.createBusy
+                enabled: !cryptoProSession.createBusy && !cryptoProSession.busy && !tokenSession.busy
                          && page.providerEnabled(page.providerType)
                 onClicked: page.start()
             }
@@ -215,9 +232,9 @@ Page {
                 wrapMode: Text.Wrap
                 horizontalAlignment: Text.AlignHCenter
                 textFormat: Text.PlainText
-                visible: page.attempted && !cryptoProSession.createBusy
-                         && cryptoProSession.createOutcome !== 0
-                text: cryptoProSession.createResult
+                visible: page.deviceError.length > 0 || (page.attempted && !cryptoProSession.createBusy
+                         && cryptoProSession.createOutcome !== 0)
+                text: page.deviceError || cryptoProSession.createResult
                 color: cryptoProSession.createOutcome === 1 ? "#4caf50" : "#f44336"
                 font.pixelSize: Theme.fontSizeSmall
             }

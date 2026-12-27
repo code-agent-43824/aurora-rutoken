@@ -201,11 +201,14 @@ grep -Fq 'diagnostics.setCryptoProVersion(cryptoProSession.cspVersion());' src/m
 # КриптоПро на NFC: чтение идёт в том же поднесении, результат — снимком.
 grep -Fq 'tokenSession.setNfcCryptoPro(cryptoProSession.certificates,' "$NFC_CONNECT_PAGE"
 # Проход CAPI запускается только при включённом backend'е и только там, где он
-# нужен: подключение и УСПЕШНОЕ создание контейнера. Неудачная запись ничего не
-# изменила — перечитывать носитель незачем, по NFC это лишние секунды.
+# нужен: подключение, создание или потеря ответа после записи.
 grep -Fq 'if (!appSettings.cryptoProEnabled)' "$NFC_CONNECT_PAGE"
 grep -Fq 'return page.operation === "connect"' "$NFC_CONNECT_PAGE"
-grep -Fq '&& cryptoProSession.createOutcome === 1)' "$NFC_CONNECT_PAGE"
+grep -Fq 'cryptoProSession.createOutcome === 1 || cryptoProSession.createOutcome === -2' "$NFC_CONNECT_PAGE"
+if grep -Fq 'cryptoProSession.refresh()' "$CRYPTOPRO_CONTAINER_PAGE"; then
+    echo "Container creation must not start a second scan" >&2
+    exit 1
+fi
 # NFC-считыватель называется ifd-nfcd-handler, поэтому без признака NFC фильтр
 # отбрасывал бы все контейнеры поднесённого устройства.
 grep -Fq 'haystack.contains(QStringLiteral("nfc"))' "$CRYPTOPRO_SOURCE"

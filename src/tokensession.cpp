@@ -309,6 +309,27 @@ void TokenSession::openUsb(qulonglong slotId, const QString &serial)
     preview(slotId);
 }
 
+bool TokenSession::usbReaderSelected(const QString &reader) const
+{
+    if (m_targetNfc || reader.isEmpty() || m_targetSerial.isEmpty())
+        return false;
+    for (const QVariant &value : m_tokens) {
+        const QVariantMap token = value.toMap();
+        if (token.value(QStringLiteral("slotId")).toULongLong() == m_targetSlot
+                && token.value(QStringLiteral("serial")).toString() == m_targetSerial
+                && token.value(QStringLiteral("slotName")).toString() == reader)
+            return true;
+    }
+    return false;
+}
+
+void TokenSession::refreshUsbObjects()
+{
+    if (!m_busy && !m_targetNfc && m_loggedIn && m_cachedSerial == m_targetSerial
+            && m_cachedSlot == m_targetSlot)
+        login(m_targetSlot, QString::fromUtf8(m_cachedPin.constData(), m_cachedPin.size()));
+}
+
 QVariantMap TokenSession::selectNfc(bool initial)
 {
     if (m_busy)
@@ -1149,6 +1170,8 @@ void TokenSession::onFinished(int outcome, const QString &message, const QVarian
             m_cachedPin = m_pendingPin;
             m_cachedSlot = m_pendingSlot;
             m_loggedIn = true;
+        } else {
+            forgetLogin();
         }
         m_pendingPin.fill('\0');
         m_pendingPin.clear();

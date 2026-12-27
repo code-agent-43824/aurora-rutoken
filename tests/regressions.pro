@@ -5,3 +5,5 @@ INCLUDEPATH += ../src
 SOURCES += regressions.cpp $$files($$PWD/../src/pkcs11_*.cpp)
 SOURCES += ../src/tokensession.cpp
 HEADERS += ../src/tokensession.h
+SOURCES += ../src/cryptoprosession.cpp ../src/appsettings.cpp
+HEADERS += ../src/cryptoprosession.h ../src/appsettings.h

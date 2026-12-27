@@ -31,6 +31,11 @@ Page {
     // создание/импорт (форма вернулась и выставила writeResultShown).
     property bool deleteAttempted: false
     property bool writeResultShown: false
+    property string containerMessage: ""
+    Connections {
+        target: tokenSession
+        onChanged: if (tokenSession.busy) page.containerMessage = ""
+    }
     property bool loginAttempted: false
 
     // Живая метка. USB — по slotId из TokenWatcher (обновляется по tokensChanged);
@@ -634,10 +639,10 @@ Page {
                     width: parent.width - 2 * Theme.horizontalPageMargin
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    visible: (page.deleteAttempted || page.writeResultShown)
-                             && !tokenSession.busy && tokenSession.outcome !== 0
-                    text: tokenSession.result
-                    color: tokenSession.outcome === 1 ? "#4caf50" : "#f44336"
+                    visible: page.containerMessage.length > 0 || ((page.deleteAttempted || page.writeResultShown)
+                             && !tokenSession.busy && tokenSession.outcome !== 0)
+                    text: page.containerMessage || tokenSession.result
+                    color: page.containerMessage.length > 0 || tokenSession.outcome === 1 ? "#4caf50" : "#f44336"
                     font.pixelSize: Theme.fontSizeSmall
                 }
 

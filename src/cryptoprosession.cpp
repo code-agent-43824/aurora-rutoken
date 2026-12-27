@@ -1847,6 +1847,10 @@ void CryptoProSession::createContainer(const QString &reader, const QString &con
 {
     if (m_createBusy)
         return;
+    if (m_busy || m_createHelper.state() != QProcess::NotRunning) {
+        failCreate(QStringLiteral("Дождитесь окончания операции КриптоПро"));
+        return;
+    }
     if (!m_enabled) {
         failCreate(QStringLiteral("КриптоПро CSP выключен в настройках"));
         return;
@@ -1860,6 +1864,7 @@ void CryptoProSession::createContainer(const QString &reader, const QString &con
         return;
     }
 
+    m_creatingContainer = true;
     m_createBusy = true;
     m_createOutcome = 0;
     m_createResult = QStringLiteral("Создание контейнера КриптоПро…");
@@ -1890,11 +1895,20 @@ void CryptoProSession::createCertificateRequest(const QString &container, int pr
 {
     if (m_createBusy)
         return;
+    if (m_busy || m_createHelper.state() != QProcess::NotRunning) {
+        failCreate(QStringLiteral("Дождитесь окончания операции КриптоПро"));
+        return;
+    }
     if (!m_enabled) {
         failCreate(QStringLiteral("КриптоПро CSP выключен в настройках"));
         return;
     }
 
+    if (!m_providerTypes.contains(providerType)) {
+        failCreate(QStringLiteral("Провайдер %1 выключен в настройках").arg(providerType));
+        return;
+    }
+    m_creatingContainer = false;
     m_createBusy = true;
     m_createOutcome = 0;
     m_createResult = QStringLiteral("Формирование запроса на сертификат…");
@@ -1978,7 +1992,14 @@ void CryptoProSession::finishCreate(int exitCode, QProcess::ExitStatus exitStatu
     }
 
     const QVariantMap result = document.toVariant().toMap();
+    if (!result.value(QStringLiteral("ok")).isValid()) {
+        failCreate(QStringLiteral("Нет результата записи КриптоПро"));
+        return;
+    }
     const bool ok = result.value(QStringLiteral("ok")).toBool();
+    const bool changedContainer = m_creatingContainer && (ok
+            || (result.contains(QStringLiteral("rolledBack"))
+                && !result.value(QStringLiteral("rolledBack")).toBool()));
     m_createBusy = false;
     m_createOutcome = ok ? 1 : -1;
     m_createResult = result.value(QStringLiteral("message")).toString();
@@ -1986,33 +2007,37 @@ void CryptoProSession::finishCreate(int exitCode, QProcess::ExitStatus exitStatu
     m_createOutput.clear();
     emit changed();
 
-    // Новый контейнер должен появиться в списке объектов. Запрос на сертификат
-    // ничего на устройстве не меняет, поэтому лишний медленный проход не нужен.
-    if (ok && m_lastRequest.isEmpty()) {
-        m_syncedOnce = false;
+    // Единственный инициатор чтения после создания. NFC-мастер ждёт его
+    // завершения по scanSerial, не ставя второе чтение в очередь.
+    if (changedContainer || m_refreshPending)
         refresh();
-    }
 }
 
 void CryptoProSession::failCreate(const QString &message)
 {
+    const bool unknown = m_createBusy && m_creatingContainer
+            && m_createHelper.error() != QProcess::FailedToStart;
+    m_createBusy = false;
     m_createTimer.stop();
     m_createPayload.fill('\0');
     m_createPayload.clear();
     if (m_createHelper.state() != QProcess::NotRunning)
         m_createHelper.kill();
     m_createOutput.clear();
-    m_createBusy = false;
-    m_createOutcome = -1;
+    m_createOutcome = unknown ? -2 : -1;
     m_createResult = message;
+    if (unknown)
+        m_createResult += QStringLiteral(". Результат записи неизвестен. Возможно, на устройстве остался контейнер. Проверьте список перед новой попыткой");
     emit changed();
+    if (unknown || m_refreshPending)
+        refresh();
 }
 
 void CryptoProSession::refresh()
 {
     if (!m_enabled)
         return;
-    if (m_busy) {
+    if (m_busy || m_createBusy) {
         m_refreshPending = true;
         return;
     }

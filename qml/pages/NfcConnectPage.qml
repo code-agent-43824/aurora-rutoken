@@ -60,6 +60,7 @@ Page {
     // Собственная операция этого поднесения завершена — только после этого
     // канал PC/SC свободен для дополнительного прохода CAPI.
     property bool channelFree: false
+    property bool readingKeys: false
     property var lastToken: null
 
     // Успешное завершение записи по NFC (генерация/импорт). Форма-инициатор
@@ -99,6 +100,8 @@ Page {
     }
 
     function opResult() {
+        if (tokenSession.outcome < 0 && (page.operation === "generate" || page.operation === "import"))
+            return tokenSession.result + " " + qsTr("Check device contents before starting a new write.")
         return page.isCryptoProWrite() ? cryptoProSession.createResult
                                        : tokenSession.result
     }
@@ -160,14 +163,14 @@ Page {
 
     // Проход CAPI в этом же поднесении нужен в двух случаях: при подключении —
     // чтобы увидеть контейнеры, и после успешного создания контейнера — чтобы
-    // новый объект был виден без второго поднесения. Неудачное создание ничего
-    // не изменило, перечитывать нечего.
+    // новый объект был виден без второго поднесения. Если ответ потерян,
+    // читаем состояние устройства, не повторяя запись.
     function needsCryptoPro() {
         if (!appSettings.cryptoProEnabled)
             return false
         return page.operation === "connect"
                 || (page.operation === "cpcontainer"
-                    && cryptoProSession.createOutcome === 1)
+                    && (cryptoProSession.createOutcome === 1 || cryptoProSession.createOutcome === -2))
     }
 
     // Запускает чтение КриптоПро, когда это уместно и безопасно. Возвращает
@@ -184,21 +187,23 @@ Page {
             return true
         page.cryptoProStarted = true
         page.cryptoProSerial = cryptoProSession.scanSerial
-        cryptoProSession.refresh()
+        if (page.operation === "connect")
+            cryptoProSession.refresh()
         return true
     }
 
-    // Повтор после неудачи (например, токен убрали слишком рано): снова ждём
-    // поднесения и выполняем ту же операцию с уже введённым PIN-кодом — без
-    // повторного ввода PIN и данных.
+    // Повторяем только чтение. Запись после обрыва могла уже состояться.
     function retryNfc() {
+        if (page.operation !== "connect")
+            return
         page.started = false
         page.cryptoProStarted = false
         page.cryptoProSerial = -1
         page.channelFree = false
-        page.step = 3
-        tokenWatcher.refresh()
-        page.tryRun()
+        if (page.noPin)
+            page.continueNoPin()
+        else
+            page.enterPin()
     }
 
     // Подключение без PIN-кода: читаем только публичные сертификаты (без входа).
@@ -218,8 +223,10 @@ Page {
     onStepChanged: {
         if (page.step === 3)
             page.tryRun()
-        else if (page.step === 4)
-            page.feedback("general")   // звук рассоединения
+        else if (page.step === 4) {
+            page.pin = ""
+            page.feedback("general")
+        }   // звук рассоединения
     }
     onStartedChanged: {
         if (page.started)
@@ -246,6 +253,15 @@ Page {
         onChanged: {
             if (page.step !== 3)
                 return
+            if (page.readingKeys) {
+                if (tokenSession.busy)
+                    return
+                page.readingKeys = false
+                page.step = 4
+                if (tokenSession.outcome === 1)
+                    tokenSession.commitNfc(page.lastToken, true)
+                return
+            }
             // Операции КриптоПро идут мимо PKCS#11: их состояние здесь не
             // отражается, а старый outcome от прошлой операции завершил бы шаг.
             // Важно здесь лишь одно: канал освободился, запись можно начинать.
@@ -258,6 +274,10 @@ Page {
                     || (tokenSession.outcome === 0 && !page.noPin))
                 return
             page.channelFree = true
+            if (tokenSession.outcome < 0) {
+                page.step = 4
+                return
+            }
             if (page.maybeStartCryptoPro())
                 return
             page.step = 4
@@ -268,7 +288,7 @@ Page {
     Connections {
         target: cryptoProSession
         onChanged: {
-            if (page.step !== 3)
+            if (page.step !== 3 || page.readingKeys)
                 return
             if (!page.started) {
                 // Устройство уже поднесено, но канал был занят чужим проходом.
@@ -296,6 +316,14 @@ Page {
                 return                       // это завершение чужого прохода
             tokenSession.setNfcCryptoPro(cryptoProSession.certificates,
                                          cryptoProSession.containers)
+            // Карточкой пары владеет PKCS#11. После создания актуализируем
+            // также её снимок, не раскрывая ключи до входа.
+            if (page.operation === "cpcontainer" && tokenSession.nfcAuthenticated
+                    && cryptoProSession.createOutcome === 1) {
+                page.readingKeys = true
+                tokenSession.nfcRead(page.lastToken.slotId, page.pin)
+                return
+            }
             page.step = 4
         }
     }
@@ -410,11 +438,10 @@ Page {
                     color: page.opOutcome() === 1 ? "#4caf50" : "#f44336"
                     font.pixelSize: Theme.fontSizeMedium
                 }
-                // Повтор при неудаче (например, токен убрали слишком рано) —
-                // без повторного ввода PIN-кода/данных.
+                // Повторное подключение запрашивает PIN заново.
                 Button {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    visible: !page.opBusy() && page.opOutcome() === -1
+                    visible: page.operation === "connect" && !page.opBusy() && page.opOutcome() === -1
                     text: qsTr("Try again")
                     onClicked: page.retryNfc()
                 }

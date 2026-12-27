@@ -436,6 +436,10 @@
 <context>
     <name>NfcConnectPage</name>
     <message>
+        <source>Check device contents before starting a new write.</source>
+        <translation>Перед новой записью проверьте содержимое устройства.</translation>
+    </message>
+    <message>
         <source>Keep holding the device — the operation is running.</source>
         <translation>Держите устройство — идёт операция.</translation>
     </message>
@@ -1244,6 +1248,10 @@
 <context>
     <name>CryptoProContainerPage</name>
     <message>
+        <source>Reconnect the selected device.</source>
+        <translation>Повторно подключите выбранное устройство.</translation>
+    </message>
+    <message>
         <source>Algorithm</source>
         <translation>Алгоритм</translation>
     </message>
@@ -1280,8 +1288,8 @@
         <translation>Рутокен</translation>
     </message>
     <message>
-        <source>The private key is generated inside the device and is not exportable. If the key pair cannot be created, the container is removed automatically.</source>
-        <translation>Закрытый ключ создаётся внутри устройства и не может быть экспортирован. Если ключевую пару создать не удастся, контейнер будет удалён автоматически.</translation>
+        <source>The private key is generated inside the device and is not exportable. If generation fails, the app attempts to remove the container. Check the device after an interruption.</source>
+        <translation>Закрытый ключ создаётся внутри устройства и не может быть экспортирован. При ошибке генерации приложение попытается удалить контейнер. После обрыва связи проверьте устройство.</translation>
     </message>
     <message>
         <source>User PIN</source>

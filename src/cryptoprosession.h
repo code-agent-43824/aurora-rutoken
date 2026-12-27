@@ -23,7 +23,7 @@ class CryptoProSession : public QObject
     Q_PROPERTY(int scanSerial READ scanSerial NOTIFY changed)
     // Создание контейнера (v1.3): состояние отдельное от чтения.
     Q_PROPERTY(bool createBusy READ createBusy NOTIFY changed)
-    Q_PROPERTY(int createOutcome READ createOutcome NOTIFY changed) // 0/1/-1
+    Q_PROPERTY(int createOutcome READ createOutcome NOTIFY changed) // 0/1/-1, -2 — результат записи неизвестен
     Q_PROPERTY(QString createResult READ createResult NOTIFY changed)
     Q_PROPERTY(QString lastRequest READ lastRequest NOTIFY changed) // PEM PKCS#10
     Q_PROPERTY(QStringList loadedLibraries READ loadedLibraries NOTIFY changed)
@@ -107,6 +107,7 @@ private:
     QByteArray m_createOutput;
     QByteArray m_createPayload;
     bool m_createBusy = false;
+    bool m_creatingContainer = false;
     int m_createOutcome = 0;
     QString m_createResult;
     QString m_lastRequest;

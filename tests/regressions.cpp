@@ -1,6 +1,8 @@
 #include "pkcs11_objects.h"
 #include "pkcs11_query.h"
 #include "tokensession.h"
+#include "cryptoprosession.h"
+#include <cstdio>
 
 #include <QtTest/QtTest>
 #include <cstring>
@@ -180,6 +182,32 @@ private slots:
         QVERIFY(removed.isEmpty());
     }
 
+    void refreshOnceAfterCreate()
+    {
+        CryptoProSession session;
+        session.setProviderTypes({80});
+        session.setEnabled(true);
+        session.createContainer("reader", "example", 80, "test");
+        session.refresh(); // событие во время записи
+        QTRY_COMPARE(session.createOutcome(), 1);
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(session.scanSerial(), 1);
+        QTest::qWait(50);
+        QCOMPARE(session.scanSerial(), 1);
+        QVERIFY(!session.busy());
+    }
+
+    void lostWriteResponse()
+    {
+        CryptoProSession session;
+        session.setProviderTypes({80});
+        session.setEnabled(true);
+        session.createContainer("reader", "missing-response", 80, "test");
+        QTRY_COMPARE(session.createOutcome(), -2);
+        QTRY_COMPARE(session.scanSerial(), 1);
+        QVERIFY(session.createResult().contains("неизвестен"));
+    }
+
     void selectObjects()
     {
         QVERIFY(pkcs11::destroyObjects(&api, 1, "x", "A", true).first);
@@ -228,5 +256,24 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(Regressions)
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    // В дочерних процессах нет обращения к библиотекам или устройству.
+    if (app.arguments().value(1) == "--cryptopro-write-helper") {
+        QFile input;
+        if (!input.open(stdin, QIODevice::ReadOnly))
+            return 1;
+        if (!input.readAll().contains("missing-response"))
+            std::puts("RUTOKEN_CRYPTOPRO_JSON:{\"ok\":true,\"message\":\"created\"}");
+        return 0;
+    }
+    if (app.arguments().value(1) == "--cryptopro-scan-helper") {
+        std::puts("RUTOKEN_CRYPTOPRO_JSON:{\"available\":true}");
+        return 0;
+    }
+    Regressions tests;
+    return QTest::qExec(&tests, argc, argv);
+}
+
 #include "regressions.moc"

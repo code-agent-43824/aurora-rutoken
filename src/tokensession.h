@@ -49,6 +49,8 @@ public:
 
     TokenSession(QObject *parent, QFunctionPointer getFunctionList);
     Q_INVOKABLE void openUsb(qulonglong slotId, const QString &serial);
+    Q_INVOKABLE bool usbReaderSelected(const QString &reader) const;
+    Q_INVOKABLE void refreshUsbObjects();
     Q_INVOKABLE QVariantMap selectNfc(bool initial);
     QString nfcWarning() const { return m_nfcWarning; }
 
