@@ -1,4 +1,5 @@
 #include "cryptoprosession.h"
+#include "der.h"
 #include "exportfile.h"
 #include "appsettings.h"
 #include "cryptopro_capi_minimal.h"
@@ -364,31 +365,6 @@ QString distinguishedName(const QSslCertificate &certificate, bool issuer)
     return out.join(QStringLiteral(", "));
 }
 
-bool readTlv(const QByteArray &der, int &position, quint8 expectedTag,
-             int &contentStart, int &contentLength, int &next)
-{
-    if (position < 0 || position + 2 > der.size()
-            || static_cast<quint8>(der.at(position)) != expectedTag)
-        return false;
-    int cursor = position + 1;
-    quint32 length = static_cast<quint8>(der.at(cursor++));
-    if (length & 0x80U) {
-        const int count = static_cast<int>(length & 0x7fU);
-        if (count == 0 || count > 4 || cursor + count > der.size())
-            return false;
-        length = 0;
-        for (int i = 0; i < count; ++i)
-            length = (length << 8) | static_cast<quint8>(der.at(cursor++));
-    }
-    if (length > static_cast<quint32>(der.size() - cursor))
-        return false;
-    contentStart = cursor;
-    contentLength = static_cast<int>(length);
-    next = cursor + contentLength;
-    position = cursor;
-    return true;
-}
-
 QString decodeOid(const QByteArray &value)
 {
     if (value.isEmpty())
@@ -410,19 +386,19 @@ QString decodeOid(const QByteArray &value)
 
 QString certificateAlgorithm(const QByteArray &der, capi::Dword providerType)
 {
-    int position = 0, start = 0, length = 0, next = 0;
-    if (!readTlv(der, position, 0x30, start, length, next))
+    const auto cert = asn1::readTlv(der, 0);
+    if (!cert.is(0x30))
         return providerAlgorithm(providerType);
-    position = start;
-    if (!readTlv(der, position, 0x30, start, length, next))
+    const auto tbs = asn1::readTlv(der, cert.contentPos, cert.end());
+    if (!tbs.is(0x30))
         return providerAlgorithm(providerType);
-    position = next;
-    if (!readTlv(der, position, 0x30, start, length, next))
+    const auto algorithm = asn1::readTlv(der, tbs.end(), cert.end());
+    if (!algorithm.is(0x30))
         return providerAlgorithm(providerType);
-    position = start;
-    if (!readTlv(der, position, 0x06, start, length, next))
+    const auto identifier = asn1::readTlv(der, algorithm.contentPos, algorithm.end());
+    if (!identifier.is(0x06))
         return providerAlgorithm(providerType);
-    const QString oid = decodeOid(der.mid(start, length));
+    const QString oid = decodeOid(der.mid(identifier.contentPos, identifier.len));
     if (oid == QStringLiteral("1.2.643.7.1.1.3.2"))
         return QStringLiteral("ГОСТ Р 34.10-2012/256");
     if (oid == QStringLiteral("1.2.643.7.1.1.3.3"))
@@ -432,76 +408,6 @@ QString certificateAlgorithm(const QByteArray &der, capi::Dword providerType)
     if (oid == QStringLiteral("1.2.840.113549.1.1.11"))
         return QStringLiteral("RSA/SHA-256");
     return oid.isEmpty() ? providerAlgorithm(providerType) : oid;
-}
-
-bool readAnyTlv(const QByteArray &der, int position, quint8 &tag,
-                int &contentStart, int &contentLength, int &next)
-{
-    if (position < 0 || position + 2 > der.size())
-        return false;
-    tag = static_cast<quint8>(der.at(position));
-    int cursor = position + 1;
-    quint32 length = static_cast<quint8>(der.at(cursor++));
-    if (length & 0x80U) {
-        const int count = static_cast<int>(length & 0x7fU);
-        if (count == 0 || count > 4 || cursor + count > der.size())
-            return false;
-        length = 0;
-        for (int i = 0; i < count; ++i)
-            length = (length << 8) | static_cast<quint8>(der.at(cursor++));
-    }
-    if (length > static_cast<quint32>(der.size() - cursor))
-        return false;
-    contentStart = cursor;
-    contentLength = static_cast<int>(length);
-    next = cursor + contentLength;
-    return true;
-}
-
-// Открытый ключ из SubjectPublicKeyInfo: содержимое BIT STRING без байта
-// unused-bits, у ГОСТ дополнительно снимается обёртка OCTET STRING. Нужен, чтобы
-// связать ключевой контейнер с его сертификатом по открытому ключу — так же, как
-// сертификат приклеивается к ключевой паре при импорте.
-QByteArray rawPublicKeyFromCertificate(const QByteArray &der)
-{
-    quint8 tag = 0;
-    int start = 0, length = 0, next = 0;
-    if (!readAnyTlv(der, 0, tag, start, length, next) || tag != 0x30)
-        return QByteArray();
-    int tbsStart = 0, tbsLength = 0;
-    if (!readAnyTlv(der, start, tag, tbsStart, tbsLength, next) || tag != 0x30)
-        return QByteArray();
-
-    const int tbsEnd = tbsStart + tbsLength;
-    int position = tbsStart;
-    int sequenceIndex = 0;
-    while (position < tbsEnd) {
-        if (!readAnyTlv(der, position, tag, start, length, next))
-            return QByteArray();
-        if (tag == 0x30) {
-            // 1 — алгоритм подписи, 2 — издатель, 3 — срок, 4 — субъект,
-            // 5 — SubjectPublicKeyInfo.
-            if (++sequenceIndex == 5) {
-                int algStart = 0, algLength = 0, algNext = 0;
-                if (!readAnyTlv(der, start, tag, algStart, algLength, algNext)
-                        || tag != 0x30)
-                    return QByteArray();
-                int bitsStart = 0, bitsLength = 0, bitsNext = 0;
-                if (!readAnyTlv(der, algNext, tag, bitsStart, bitsLength, bitsNext)
-                        || tag != 0x03 || bitsLength < 2)
-                    return QByteArray();
-                QByteArray key = der.mid(bitsStart + 1, bitsLength - 1);
-                quint8 innerTag = 0;
-                int innerStart = 0, innerLength = 0, innerNext = 0;
-                if (readAnyTlv(key, 0, innerTag, innerStart, innerLength, innerNext)
-                        && innerTag == 0x04 && innerNext == key.size())
-                    key = key.mid(innerStart, innerLength);
-                return key;
-            }
-        }
-        position = next;
-    }
-    return QByteArray();
 }
 
 QString physicalContainerKey(const Container &container)
@@ -765,7 +671,7 @@ QVariantMap buildCertificateRow(const QByteArray &der, const QString &provider,
     row.insert(QStringLiteral("keySpec"), keySpec);
     row.insert(QStringLiteral("origin"), origin);
     row.insert(QStringLiteral("publicKeyHex"), QString::fromLatin1(
-                   rawPublicKeyFromCertificate(der).toHex()));
+                   asn1::publicKeyFromCertificate(der).toHex()));
     row.insert(QStringLiteral("exactDuplicateCount"), 1);
     row.insert(QStringLiteral("containerCertificateCount"), 1);
     row.insert(QStringLiteral("metadataConflict"), false);

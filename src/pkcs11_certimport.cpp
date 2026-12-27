@@ -1,4 +1,5 @@
 #include "pkcs11_certimport.h"
+#include "der.h"
 #include "pkcs11_errors.h"
 #include "pkcs11_query.h"
 
@@ -12,132 +13,8 @@
 
 namespace {
 
-// --- Минимальный разбор DER (TLV) ------------------------------------------
-// Логика проверена на реальном сертификате (сверка смещений и RSA-modulus с
-// openssl asn1parse): serial/issuer/subject/SubjectPublicKeyInfo извлекаются
-// точно. Раскладка TBSCertificate одинакова для ГОСТ и RSA; различается только
-// нормализация самого открытого ключа (ниже).
-struct Tlv {
-    quint8 tag = 0;
-    int hdrLen = 0;
-    int len = 0;
-    int contentPos = 0;
-    bool ok = false;
-};
-
-Tlv readTlv(const QByteArray &d, int pos)
-{
-    Tlv t;
-    if (pos < 0 || pos + 2 > d.size())
-        return t;
-    t.tag = static_cast<quint8>(d.at(pos));
-    int p = pos + 1;
-    int first = static_cast<quint8>(d.at(p));
-    ++p;
-    if (first < 0x80) {
-        t.len = first;
-    } else {
-        const int n = first & 0x7f;
-        if (n == 0 || n > 4 || p + n > d.size())
-            return t; // неопределённая/слишком длинная форма не поддерживается
-        int len = 0;
-        for (int i = 0; i < n; ++i) {
-            len = (len << 8) | static_cast<quint8>(d.at(p));
-            ++p;
-        }
-        t.len = len;
-    }
-    t.contentPos = p;
-    t.hdrLen = p - pos;
-    if (t.contentPos + t.len > d.size())
-        return t;
-    t.ok = true;
-    return t;
-}
-
-int endOf(const Tlv &t) { return t.contentPos + t.len; }
-
-struct CertFields {
-    QByteArray der;
-    QByteArray subject;
-    QByteArray issuer;
-    QByteArray serial;
-    QByteArray spkiPublicKey; // содержимое subjectPublicKey BIT STRING без байта unused-bits
-    bool valid = false;
-};
-
-bool parseCertFields(const QByteArray &der, CertFields &out)
-{
-    out = CertFields();
-    out.der = der;
-
-    Tlv cert = readTlv(der, 0);
-    if (!cert.ok || cert.tag != 0x30)
-        return false; // Certificate SEQUENCE
-    Tlv tbs = readTlv(der, cert.contentPos);
-    if (!tbs.ok || tbs.tag != 0x30)
-        return false; // TBSCertificate SEQUENCE
-
-    int p = tbs.contentPos;
-    Tlv f = readTlv(der, p);
-    if (!f.ok)
-        return false;
-    if (f.tag == 0xA0) { // необязательный version [0]
-        p = endOf(f);
-        f = readTlv(der, p);
-        if (!f.ok)
-            return false;
-    }
-    if (f.tag != 0x02)
-        return false; // serialNumber INTEGER
-    out.serial = der.mid(p, f.hdrLen + f.len);
-    p = endOf(f);
-
-    f = readTlv(der, p);
-    if (!f.ok || f.tag != 0x30)
-        return false; // signature AlgorithmIdentifier (пропускаем)
-    p = endOf(f);
-
-    f = readTlv(der, p);
-    if (!f.ok || f.tag != 0x30)
-        return false; // issuer Name
-    out.issuer = der.mid(p, f.hdrLen + f.len);
-    p = endOf(f);
-
-    f = readTlv(der, p);
-    if (!f.ok || f.tag != 0x30)
-        return false; // validity (пропускаем)
-    p = endOf(f);
-
-    f = readTlv(der, p);
-    if (!f.ok || f.tag != 0x30)
-        return false; // subject Name
-    out.subject = der.mid(p, f.hdrLen + f.len);
-    p = endOf(f);
-
-    Tlv spki = readTlv(der, p);
-    if (!spki.ok || spki.tag != 0x30)
-        return false; // SubjectPublicKeyInfo
-    Tlv alg = readTlv(der, spki.contentPos);
-    if (!alg.ok || alg.tag != 0x30)
-        return false; // algorithm
-    Tlv bits = readTlv(der, endOf(alg));
-    if (!bits.ok || bits.tag != 0x03 || bits.len < 1)
-        return false; // subjectPublicKey BIT STRING
-    out.spkiPublicKey = der.mid(bits.contentPos + 1, bits.len - 1); // без байта unused-bits
-
-    out.valid = true;
-    return true;
-}
-
-// Если байты — единственный DER OCTET STRING, вернуть его содержимое; иначе как есть.
-QByteArray unwrapOctetString(const QByteArray &d)
-{
-    Tlv t = readTlv(d, 0);
-    if (t.ok && t.tag == 0x04 && t.hdrLen + t.len == d.size())
-        return d.mid(t.contentPos, t.len);
-    return d;
-}
+using asn1::CertFields;
+using asn1::unwrapOctetString;
 
 QByteArray stripLeadingZeros(QByteArray m)
 {
@@ -149,11 +26,11 @@ QByteArray stripLeadingZeros(QByteArray m)
 // RSA modulus из subjectPublicKey SEQUENCE { INTEGER modulus, INTEGER exponent }.
 QByteArray rsaModulusFromSpk(const QByteArray &spk)
 {
-    Tlv seq = readTlv(spk, 0);
-    if (!seq.ok || seq.tag != 0x30)
+    const auto seq = asn1::readTlv(spk, 0);
+    if (!seq.is(0x30))
         return QByteArray();
-    Tlv modInt = readTlv(spk, seq.contentPos);
-    if (!modInt.ok || modInt.tag != 0x02)
+    const auto modInt = asn1::readTlv(spk, seq.contentPos, seq.end());
+    if (!modInt.is(0x02))
         return QByteArray();
     return stripLeadingZeros(spk.mid(modInt.contentPos, modInt.len));
 }
@@ -271,14 +148,6 @@ QByteArray readCertDer(const QString &filePath, QString &err)
 
 namespace pkcs11 {
 
-QByteArray publicKeyFromCertificate(const QByteArray &der)
-{
-    CertFields fields;
-    if (!parseCertFields(der, fields) || fields.spkiPublicKey.isEmpty())
-        return QByteArray();
-    return unwrapOctetString(fields.spkiPublicKey);
-}
-
 ImportResult importCertificateFromFile(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle,
                                        const QString &filePath, const QString &label)
 {
@@ -297,7 +166,7 @@ ImportResult importCertificateFromFile(CK_FUNCTION_LIST_PREFIX *fns, unsigned lo
     }
 
     CertFields cf;
-    if (!parseCertFields(der, cf) || cf.subject.isEmpty()) {
+    if (!asn1::parseCertFields(der, cf) || cf.subject.isEmpty()) {
         res.message = QStringLiteral("Файл не похож на X.509-сертификат");
         return res;
     }

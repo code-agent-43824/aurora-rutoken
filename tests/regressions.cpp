@@ -1,4 +1,6 @@
 #include "pkcs11_objects.h"
+#include "der.h"
+#include <climits>
 #include "pkcs11_query.h"
 #include "tokensession.h"
 #include "diagnostics.h"
@@ -276,6 +278,38 @@ private slots:
         QTest::qWait(100);
         QCOMPARE(QFileInfo(path).size(), qint64(2));
         qunsetenv("MOCK_MONITOR_LOG");
+    }
+
+    void derBounds()
+    {
+        const auto shortItem = asn1::readTlv(QByteArray::fromHex("040141"), 0);
+        QVERIFY(shortItem.is(0x04));
+        QCOMPARE(shortItem.len, 1);
+        const QByteArray data = QByteArray::fromHex("30820100") + QByteArray(256, 'x');
+        const auto item = asn1::readTlv(data, 0);
+        QVERIFY(item.is(0x30));
+        QCOMPARE(item.len, 256);
+        QCOMPARE(item.end(), data.size());
+        QVERIFY(!asn1::readTlv(data, 0, data.size() - 1).ok);
+        QVERIFY(!asn1::readTlv(data, INT_MAX).ok);
+        QVERIFY(!asn1::readTlv(data, -1).ok);
+        for (const char *bytes : {"", "30", "3080", "308201", "30857fffffffff",
+                                  "30847fffffff", "308480000000", "3084ffffffff"})
+            QVERIFY2(!asn1::readTlv(QByteArray::fromHex(bytes), 0).ok, bytes);
+    }
+
+    void certificateKeyBounds()
+    {
+        // Минимальная структура полей для извлечения ключа с обёрткой OCTET STRING.
+        const QByteArray cert = QByteArray::fromHex(
+                    "3017 3015 020101 3000 3000 3000 3000 3008 3000 0304 00 040141");
+        QCOMPARE(asn1::publicKeyFromCertificate(cert), QByteArray("A"));
+        // Последний байт есть в буфере, но выходит за пределы одного из родителей.
+        for (int offset : {1, 3, 16}) {
+            QByteArray truncated = cert;
+            truncated[offset] = char(cert.at(offset) - 1);
+            QVERIFY(asn1::publicKeyFromCertificate(truncated).isEmpty());
+        }
     }
 
     void selectObjects()

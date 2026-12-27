@@ -191,9 +191,9 @@ grep -Fq 'label: qsTr("Key container")' "$TOKEN_PAGE"
 # Ключевой контейнер не показывается отдельно, если его открытый ключ совпал с
 # ключом уже показанного сертификата: ключ виден дочерним объектом сертификата.
 grep -Fq 'capi::PublicKeyBlob' "$CRYPTOPRO_SOURCE"
-grep -Fq 'rawPublicKeyFromCertificate(der)' "$CRYPTOPRO_SOURCE"
+grep -Fq 'asn1::publicKeyFromCertificate(der).toHex()' "$CRYPTOPRO_SOURCE"
 grep -Fq 'page.containerBelongsToCertificate(container, shownPublicKeys)' "$TOKEN_PAGE"
-grep -Fq 'publicKeyFromCertificate(der).toHex()' src/pkcs11_objects.cpp
+grep -Fq 'asn1::publicKeyFromCertificate(der).toHex()' src/pkcs11_objects.cpp
 # Путь контейнера виден и на карточке сертификата, и версия CSP — в диагностике.
 grep -Fq 'label: qsTr("Container")' "$CERTIFICATE_PAGE"
 grep -Fq 'capi::PpVersion' "$CRYPTOPRO_SOURCE"

@@ -1,4 +1,5 @@
 #include "pkcs11_csr.h"
+#include "der.h"
 #include "pkcs11_errors.h"
 #include "pkcs11_query.h"
 
@@ -61,32 +62,12 @@ QByteArray uintInteger(QByteArray v)
     return tlv(0x02, v);
 }
 
-// --- Разбор DER (только для распознавания OCTET STRING в CKA_VALUE) ----------
-bool isWholeOctetString(const QByteArray &d)
-{
-    if (d.size() < 2 || static_cast<quint8>(d.at(0)) != 0x04)
-        return false;
-    int p = 1;
-    int first = static_cast<quint8>(d.at(p++));
-    int len;
-    if (first < 0x80) {
-        len = first;
-    } else {
-        int n = first & 0x7f;
-        if (n == 0 || n > 4 || p + n > d.size())
-            return false;
-        len = 0;
-        for (int i = 0; i < n; ++i)
-            len = (len << 8) | static_cast<quint8>(d.at(p++));
-    }
-    return p + len == d.size();
-}
-
 // Гарантировать форму DER OCTET STRING: если уже целиком OCTET STRING — как есть,
 // иначе обернуть сырые байты.
 QByteArray asOctetString(const QByteArray &v)
 {
-    return isWholeOctetString(v) ? v : octetString(v);
+    const asn1::Tlv item = asn1::readTlv(v, 0);
+    return item.is(0x04) && item.end() == v.size() ? v : octetString(v);
 }
 
 using pkcs11::readByteAttr;
