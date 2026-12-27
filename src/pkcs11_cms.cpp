@@ -1,4 +1,6 @@
 #include "pkcs11_cms.h"
+#include "exportfile.h"
+#include <climits>
 
 #include "pkcs11_errors.h"
 #include "pkcs11_query.h"
@@ -9,7 +11,6 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QList>
 #include <QtCore/QPair>
-#include <QtCore/QTemporaryFile>
 #include <QtNetwork/QSslCertificate>
 
 namespace {
@@ -33,54 +34,9 @@ QString safeBaseName(const QString &requested, const QString &sourcePath, bool d
     if (base.isEmpty())
         base = QFileInfo(sourcePath).fileName();
 
-    QString safe;
-    for (int i = 0; i < base.size(); ++i) {
-        const QChar c = base.at(i);
-        if (c.isLetterOrNumber() || c == QLatin1Char('.') || c == QLatin1Char('_')
-                || c == QLatin1Char('-') || c == QLatin1Char(' ')) {
-            safe.append(c);
-        }
-    }
-    safe = safe.trimmed();
-    const QString expectedExt = detached ? QStringLiteral(".p7s") : QStringLiteral(".p7m");
-    if (safe.endsWith(QStringLiteral(".p7s"), Qt::CaseInsensitive)
-            || safe.endsWith(QStringLiteral(".p7m"), Qt::CaseInsensitive)) {
-        safe.chop(4);
-    }
-    if (safe.isEmpty())
-        safe = QStringLiteral("signature");
-    return safe + expectedExt;
-}
-
-QPair<bool, QString> writeAtomically(const QString &path, const CK_BYTE *data, CK_ULONG size)
-{
-    if (QFileInfo::exists(path))
-        return qMakePair(false, QStringLiteral("Файл уже существует: ") + path);
-
-    const QFileInfo destination(path);
-    QTemporaryFile temporary(
-        QDir(destination.absolutePath()).filePath(QStringLiteral(".rutoken-cms-XXXXXX.tmp")));
-    temporary.setAutoRemove(true);
-    if (!temporary.open())
-        return qMakePair(false, QStringLiteral("Не удалось создать временный файл в ")
-                         + destination.absolutePath());
-
-    const qint64 expected = static_cast<qint64>(size);
-    if (temporary.write(reinterpret_cast<const char *>(data), expected) != expected
-            || !temporary.flush()) {
-        return qMakePair(false, QStringLiteral("Не удалось записать подпись во временный файл"));
-    }
-    temporary.close();
-
-    const QString temporaryPath = temporary.fileName();
-    temporary.setAutoRemove(false);
-    if (!QFile::rename(temporaryPath, path)) {
-        QFile::remove(temporaryPath);
-        if (QFileInfo::exists(path))
-            return qMakePair(false, QStringLiteral("Файл уже существует: ") + path);
-        return qMakePair(false, QStringLiteral("Не удалось сохранить подпись: ") + path);
-    }
-    return qMakePair(true, QStringLiteral("Подпись сохранена: ") + path);
+    return exportfile::safeBaseName(base, QStringLiteral("signature"), QStringLiteral(".p7s"),
+                                    QStringLiteral(".p7m"))
+            + (detached ? QStringLiteral(".p7s") : QStringLiteral(".p7m"));
 }
 
 } // namespace
@@ -216,8 +172,10 @@ CmsResult signFileCms(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle,
         return result;
     }
 
-    const QPair<bool, QString> saved =
-        writeAtomically(targetPath, envelope, envelopeSize);
+    const auto saved = envelopeSize <= INT_MAX
+            ? exportfile::writeNew(targetPath, QByteArray::fromRawData(
+                          reinterpret_cast<const char *>(envelope), static_cast<int>(envelopeSize)))
+            : qMakePair(false, QStringLiteral("Подпись слишком велика"));
     const CK_RV freeRv = freeBuffer(envelope);
     if (!saved.first) {
         result.message = saved.second;

@@ -17,6 +17,7 @@ SOURCES += \
     src/main.cpp \
     src/cryptoprosession.cpp \
     src/diagnostics.cpp \
+    src/exportfile.cpp \
     src/pkcs11_certimport.cpp \
     src/pkcs11_cms.cpp \
     src/pkcs11_csr.cpp \
@@ -32,6 +33,7 @@ SOURCES += \
 HEADERS += \
     src/appsettings.h \
     src/diagnostics.h \
+    src/exportfile.h \
     src/cryptopro_capi_minimal.h \
     src/cryptoprosession.h \
     src/pkcs11_certimport.h \

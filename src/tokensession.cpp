@@ -1,4 +1,5 @@
 #include "tokensession.h"
+#include "exportfile.h"
 #include "pkcs11_certimport.h"
 #include "pkcs11_cms.h"
 #include "pkcs11_guard.h"
@@ -12,10 +13,8 @@
 #include <QtConcurrent/QtConcurrent>
 #include <QtCore/QByteArray>
 #include <QtCore/QDir>
-#include <QtCore/QFile>
 #include <QtCore/QMutex>
 #include <QtCore/QPair>
-#include <QtCore/QStandardPaths>
 #include <QtCore/QStringList>
 
 #include <cstring>
@@ -1208,12 +1207,7 @@ void TokenSession::onCsrFinished(int outcome, const QString &message, const QStr
 
 QString TokenSession::defaultExportDir()
 {
-    QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-    if (dir.isEmpty())
-        dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    if (dir.isEmpty())
-        dir = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
-    return dir;
+    return exportfile::defaultDir();
 }
 
 QString TokenSession::exportCertificate(const QString &derB64, const QString &format,
@@ -1226,27 +1220,10 @@ QString TokenSession::exportCertificate(const QString &derB64, const QString &fo
     const bool pemFormat = format.compare(QStringLiteral("pem"), Qt::CaseInsensitive) == 0;
     const QString ext = pemFormat ? QStringLiteral(".pem") : QStringLiteral(".der");
 
-    // Безопасное имя файла (без пути); убираем уже присутствующее расширение.
-    QString safe;
-    for (int i = 0; i < baseName.size(); ++i) {
-        const QChar c = baseName.at(i);
-        if (c.isLetterOrNumber() || c == QLatin1Char('.') || c == QLatin1Char('_')
-                || c == QLatin1Char('-') || c == QLatin1Char(' '))
-            safe.append(c);
-    }
-    safe = safe.trimmed();
-    if (safe.endsWith(QStringLiteral(".pem"), Qt::CaseInsensitive)
-            || safe.endsWith(QStringLiteral(".der"), Qt::CaseInsensitive))
-        safe.chop(4);
-    if (safe.isEmpty())
-        safe = QStringLiteral("certificate");
-
-    QString dir = dirPath.trimmed();
-    if (dir.isEmpty())
-        dir = defaultExportDir();
-    QDir().mkpath(dir);
-
-    const QString path = dir + QLatin1Char('/') + safe + ext;
+    const QString safe = exportfile::safeBaseName(baseName, QStringLiteral("certificate"),
+                                                   QStringLiteral(".pem"), QStringLiteral(".der"));
+    const QDir dir(dirPath.trimmed().isEmpty() ? defaultExportDir() : dirPath.trimmed());
+    const QString path = dir.filePath(safe + ext);
 
     QByteArray payload;
     if (pemFormat) {
@@ -1260,47 +1237,11 @@ QString TokenSession::exportCertificate(const QString &derB64, const QString &fo
         payload = der;
     }
 
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(payload) != payload.size())
-        return QStringLiteral("Не удалось записать ") + path;
-    file.close();
-
-    return QStringLiteral("Сохранено: ") + path;
+    return exportfile::writeNew(path, payload).second;
 }
 
 QString TokenSession::saveCsrToFile(const QString &pem, const QString &dirPath,
                                     const QString &baseName)
 {
-    if (pem.isEmpty())
-        return QStringLiteral("Нет запроса для сохранения");
-
-    // Безопасное имя файла (без пути); нормализуем расширение .csr.
-    QString safe;
-    for (int i = 0; i < baseName.size(); ++i) {
-        const QChar c = baseName.at(i);
-        if (c.isLetterOrNumber() || c == QLatin1Char('.') || c == QLatin1Char('_')
-                || c == QLatin1Char('-') || c == QLatin1Char(' '))
-            safe.append(c);
-    }
-    safe = safe.trimmed();
-    if (safe.endsWith(QStringLiteral(".csr"), Qt::CaseInsensitive)
-            || safe.endsWith(QStringLiteral(".pem"), Qt::CaseInsensitive))
-        safe.chop(4);
-    if (safe.isEmpty())
-        safe = QStringLiteral("request");
-
-    QString dir = dirPath.trimmed();
-    if (dir.isEmpty())
-        dir = defaultExportDir();
-    QDir().mkpath(dir);
-
-    const QString path = dir + QLatin1Char('/') + safe + QStringLiteral(".csr");
-    const QByteArray payload = pem.toUtf8();
-
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(payload) != payload.size())
-        return QStringLiteral("Не удалось записать ") + path;
-    file.close();
-
-    return QStringLiteral("Сохранено: ") + path;
+    return exportfile::saveRequest(pem, dirPath, baseName).second;
 }

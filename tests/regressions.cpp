@@ -1,6 +1,7 @@
 #include "pkcs11_objects.h"
 #include "pkcs11_query.h"
 #include "tokensession.h"
+#include "exportfile.h"
 #include "cryptoprosession.h"
 #include <cstdio>
 
@@ -206,6 +207,28 @@ private slots:
         QTRY_COMPARE(session.createOutcome(), -2);
         QTRY_COMPARE(session.scanSerial(), 1);
         QVERIFY(session.createResult().contains("неизвестен"));
+    }
+
+    void exportPreservesExistingFiles()
+    {
+        TokenSession session(nullptr, reinterpret_cast<QFunctionPointer>(listFunctions));
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto dir = directory.path();
+        QVERIFY(session.saveCsrToFile("one", dir, "same").startsWith("Сохранено"));
+        QVERIFY(!session.saveCsrToFile("two", dir, "same.CSR").startsWith("Сохранено"));
+        QFile csr(directory.filePath("same.csr"));
+        QVERIFY(csr.open(QFile::ReadOnly));
+        QCOMPARE(csr.readAll(), QByteArray("one"));
+        QVERIFY(session.exportCertificate("QQ==", "der", dir, "cert").startsWith("Сохранено"));
+        QVERIFY(!session.exportCertificate("Qg==", "der", dir, "cert").startsWith("Сохранено"));
+        QFile der(directory.filePath("cert.der"));
+        QVERIFY(der.open(QFile::ReadOnly));
+        QCOMPARE(der.readAll(), QByteArray("A"));
+        QVERIFY(!exportfile::saveRequest("data", der.fileName(), "name").first);
+        QVERIFY(exportfile::saveRequest("data", dir, "folder/test").first);
+        QVERIFY(QFileInfo::exists(directory.filePath("foldertest.csr")));
+        QCOMPARE(QDir(dir).entryList(QDir::Hidden | QDir::Files).size(), 3);
     }
 
     void selectObjects()

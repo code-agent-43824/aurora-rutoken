@@ -1,4 +1,5 @@
 #include "cryptoprosession.h"
+#include "exportfile.h"
 #include "appsettings.h"
 #include "cryptopro_capi_minimal.h"
 
@@ -15,7 +16,6 @@
 #include <QtCore/QLibrary>
 #include <QtCore/QMap>
 #include <QtCore/QRegularExpression>
-#include <QtCore/QStandardPaths>
 #include <QtCore/QSet>
 #include <QtCore/QStringList>
 #include <QtCore/QTextCodec>
@@ -1933,37 +1933,10 @@ void CryptoProSession::createCertificateRequest(const QString &container, int pr
 
 bool CryptoProSession::saveRequestToFile(const QString &name)
 {
-    if (m_lastRequest.isEmpty())
-        return false;
-    // Каталог определяем так же, как экспорт сертификата в PKCS#11-пути.
-    QString directory = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-    if (directory.isEmpty())
-        directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    if (directory.isEmpty())
-        directory = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
-    QString fileName = name.trimmed();
-    if (fileName.isEmpty())
-        fileName = QStringLiteral("request");
-    if (!fileName.endsWith(QStringLiteral(".csr"), Qt::CaseInsensitive))
-        fileName += QStringLiteral(".csr");
-    // Не перезаписываем чужой файл молча.
-    const QString path = QDir(directory).filePath(fileName);
-    if (QFileInfo::exists(path)) {
-        m_createResult = QStringLiteral("файл %1 уже существует").arg(path);
-        emit changed();
-        return false;
-    }
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        m_createResult = QStringLiteral("не удалось записать %1").arg(path);
-        emit changed();
-        return false;
-    }
-    file.write(m_lastRequest.toLatin1());
-    file.close();
-    m_createResult = QStringLiteral("Запрос сохранён: %1").arg(path);
+    const auto saved = exportfile::saveRequest(m_lastRequest, QString(), name);
+    m_createResult = saved.second;
     emit changed();
-    return true;
+    return saved.first;
 }
 
 void CryptoProSession::finishCreate(int exitCode, QProcess::ExitStatus exitStatus)

@@ -7,3 +7,4 @@ SOURCES += ../src/tokensession.cpp
 HEADERS += ../src/tokensession.h
 SOURCES += ../src/cryptoprosession.cpp ../src/appsettings.cpp
 HEADERS += ../src/cryptoprosession.h ../src/appsettings.h
+SOURCES += ../src/exportfile.cpp
