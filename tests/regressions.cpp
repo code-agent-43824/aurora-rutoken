@@ -1,12 +1,13 @@
 #include "pkcs11_objects.h"
 #include "der.h"
-#include <climits>
+#include "pkcs11_csr.h"
 #include "pkcs11_query.h"
 #include "tokensession.h"
 #include "diagnostics.h"
 #include "tokenwatcher.h"
 #include "exportfile.h"
 #include "cryptoprosession.h"
+#include <climits>
 #include <cstdio>
 
 #include <QtTest/QtTest>
@@ -278,6 +279,34 @@ private slots:
         QTest::qWait(100);
         QCOMPARE(QFileInfo(path).size(), qint64(2));
         qunsetenv("MOCK_MONITOR_LOG");
+    }
+
+    void csrFieldsBeforeLogin()
+    {
+        TokenSession session(nullptr, reinterpret_cast<QFunctionPointer>(listFunctions));
+        session.syncWithTokens({device(1, "A", "NFC")});
+        QVERIFY(!session.selectNfc(true).isEmpty());
+        QVERIFY(session.csrFieldError("", "").isEmpty());
+        QVERIFY(session.csrFieldError("ru", "user+mail@example.org").isEmpty());
+        for (const QString &country : QStringList{"R", "RUS", "1A", "РФ", "ÜS"})
+            QVERIFY(!session.csrFieldError(country, "").isEmpty());
+
+        session.createCsr(1, "test", "78", "Тест", "", "", "R", "", "", "");
+        QCOMPARE(session.outcome(), -1);
+        QCOMPARE(session.result(), session.csrFieldError("R", ""));
+        for (const QString &email : QStringList{"имя@example.org", "é@example.org", "a\nb"}) {
+            session.createCsr(1, "test", "78", "Тест", "", "", "RU", "", "", email);
+            QCOMPARE(session.outcome(), -1);
+            QVERIFY(!session.busy());
+            QVERIFY(!session.result().isEmpty());
+            pkcs11::CsrDn dn;
+            dn.email = email;
+            const auto result = pkcs11::createCsr(&api, 1, "x", dn);
+            QVERIFY(!result.ok);
+            QCOMPARE(result.message, session.result());
+        }
+        QCOMPARE(loginCalls, 0);
+        QCOMPARE(sessionEnds, 0);
     }
 
     void derBounds()

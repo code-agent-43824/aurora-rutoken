@@ -20,13 +20,18 @@ Page {
     property string connection: "USB"
     property bool attempted: false
 
+    readonly property string fieldError: tokenSession.csrFieldError(cField.text, eField.text)
+    readonly property bool canCreate: !tokenSession.busy && cnField.text.length > 0
+                                      && page.fieldError.length === 0
+                                      && (page.connection === "NFC" || tokenSession.loggedIn)
+
     property bool hasCsr: tokenSession.lastCsr.length > 0
                           && page.attempted && !tokenSession.busy && tokenSession.outcome === 1
 
     function doCreate() {
-        if (tokenSession.busy || cnField.text.length === 0)
-            return
         Qt.inputMethod.commit()
+        if (!page.canCreate)
+            return
         if (page.connection === "NFC") {
             // По NFC — через мастер (взять токен → PIN-код → поднести → подпись).
             // По возвращении CsrPage покажет PEM из lastCsr.
@@ -41,8 +46,6 @@ Page {
             })
             return
         }
-        if (!tokenSession.loggedIn)
-            return
         page.attempted = true
         tokenSession.createCsrCached(page.slotId, page.idHex,
                                      cnField.text, oField.text, ouField.text,
@@ -164,7 +167,7 @@ Page {
                 visible: page.connection !== "NFC" && !tokenSession.loggedIn
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: tokenSession.busy ? qsTr("Checking…") : qsTr("Enter PIN")
-                enabled: !tokenSession.busy
+                enabled: !tokenSession.busy && page.fieldError.length === 0
                 onClicked: page.openPinPad()
             }
             Label {
@@ -191,8 +194,7 @@ Page {
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: tokenSession.busy ? qsTr("Creating…") : qsTr("Create request")
-                enabled: !tokenSession.busy && cnField.text.length > 0
-                         && (page.connection === "NFC" || tokenSession.loggedIn)
+                enabled: page.canCreate
                 onClicked: page.doCreate()
             }
 
@@ -210,9 +212,10 @@ Page {
                 wrapMode: Text.Wrap
                 horizontalAlignment: Text.AlignHCenter
                 textFormat: Text.PlainText
-                visible: page.attempted && !tokenSession.busy && tokenSession.outcome !== 0
-                text: tokenSession.result
-                color: tokenSession.outcome === 1 ? "#4caf50" : "#f44336"
+                visible: page.fieldError.length > 0
+                         || (page.attempted && !tokenSession.busy && tokenSession.outcome !== 0)
+                text: page.fieldError || tokenSession.result
+                color: page.fieldError.length === 0 && tokenSession.outcome === 1 ? "#4caf50" : "#f44336"
                 font.pixelSize: Theme.fontSizeSmall
             }
 

@@ -928,6 +928,11 @@ void TokenSession::importCertificate(qulonglong slotId, const QString &pin,
     });
 }
 
+QString TokenSession::csrFieldError(const QString &country, const QString &email) const
+{
+    return pkcs11::csrFieldError(country, email);
+}
+
 void TokenSession::createCsr(qulonglong slotId, const QString &pin, const QString &idHex,
                              const QString &commonName, const QString &organization,
                              const QString &organizationUnit, const QString &country,
@@ -938,17 +943,16 @@ void TokenSession::createCsr(qulonglong slotId, const QString &pin, const QStrin
         return;
     m_writeRefreshed = false;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
-    if (!m_getFunctionList) {
-        m_outcome = -1;
-        m_result = kLibraryMissing;
-        emit changed();
+    m_lastCsr.clear();
+    const QString error = csrFieldError(country, email);
+    if (!error.isEmpty() || !m_getFunctionList) {
+        onCsrFinished(-1, error.isEmpty() ? kLibraryMissing : error, QString());
         return;
     }
 
     m_busy = true;
     m_outcome = 0;
     m_result.clear();
-    m_lastCsr.clear();
     emit changed();
 
     const QFunctionPointer getFunctionList = m_getFunctionList;

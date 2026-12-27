@@ -87,7 +87,7 @@ CK_ULONG readKeyType(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s, CK_OBJEC
 // --- DN → Name --------------------------------------------------------------
 QByteArray rdn(const QByteArray &oidTlv, quint8 strTag, const QString &value)
 {
-    QByteArray v = (strTag == 0x16) ? value.toLatin1() : value.toUtf8(); // IA5 — латиница
+    QByteArray v = (strTag == 0x16) ? value.toLatin1() : value.toUtf8(); // IA5String проверена до кодирования
     return set(seq(oidTlv + tlv(strTag, v)));
 }
 
@@ -122,10 +122,26 @@ QString toPem(const QByteArray &der)
 
 namespace pkcs11 {
 
+QString csrFieldError(const QString &country, const QString &email)
+{
+    const auto asciiLetter = [](QChar ch) { return ch.unicode() < 128 && ch.isLetter(); };
+    if (!country.isEmpty() && (country.size() != 2 || !asciiLetter(country.at(0))
+            || !asciiLetter(country.at(1))))
+        return QStringLiteral("Укажите код страны из двух латинских букв, например RU");
+    for (QChar ch : email) {
+        if (ch.unicode() < 0x20 || ch.unicode() > 0x7e)
+            return QStringLiteral("В адресе почты для запроса допустимы только печатные символы ASCII");
+    }
+    return QString();
+}
+
 CsrResult createCsr(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle,
                     const QByteArray &idBytes, const CsrDn &dn)
 {
     CsrResult res;
+    res.message = csrFieldError(dn.country, dn.email);
+    if (!res.message.isEmpty())
+        return res;
     if (!fns || !fns->C_GetAttributeValue || !fns->C_FindObjectsInit
             || !fns->C_SignInit || !fns->C_Sign) {
         res.message = QStringLiteral("Библиотека не предоставляет функции для запроса");

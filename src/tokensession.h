@@ -112,6 +112,7 @@ public:
     // публичных объектов. Если токен требует входа для удаления — вернёт ошибку.
     Q_INVOKABLE void deleteCertPublic(qulonglong slotId, const QString &idHex,
                                       const QString &certificateDerB64);
+    Q_INVOKABLE QString csrFieldError(const QString &country, const QString &email) const;
     // Формирование запроса на сертификат (PKCS#10) для пары по CKA_ID: вход по PIN,
     // построение и подпись CertificationRequestInfo закрытым ключом на токене
     // (механизм по типу ключа). PEM кладётся в property lastCsr. Поля DN — Subject.

@@ -12,11 +12,13 @@ struct CsrDn {
     QString commonName;         // CN
     QString organization;       // O
     QString organizationUnit;   // OU
-    QString country;            // C  (PrintableString, обычно 2 буквы)
+    QString country;            // C  (PrintableString, две латинские буквы)
     QString locality;           // L
     QString state;              // ST
     QString email;              // emailAddress (IA5String)
 };
+
+QString csrFieldError(const QString &country, const QString &email);
 
 struct CsrResult {
     bool ok = false;
