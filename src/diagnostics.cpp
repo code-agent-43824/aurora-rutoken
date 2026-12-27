@@ -91,26 +91,17 @@ QVariantMap makeRow(const QString &id, int ok, const QString &detail,
 Diagnostics::Diagnostics(QObject *parent)
     : QObject(parent)
 {
-    // Результаты PC/SC и PKCS#11 приходят из рабочего потока; соединение auto-queued.
-    connect(this, &Diagnostics::backendRowsReady, this, [this](const QVariantList &backendRows) {
-        QVariantList accepted;
-        for (const QVariant &value : backendRows) {
-            const QString rowId = value.toMap().value(QStringLiteral("id")).toString();
-            // Обе строки КриптоПро пересобираются ниже из последнего состояния
-            // главного потока; иначе версия попадёт в список дважды.
-            if (rowId != QStringLiteral("cryptoprolib")
-                    && rowId != QStringLiteral("cryptoprover"))
-                accepted.append(value);
-        }
-        // За время фоновой проверки CAPI-helper мог уже вернуть более полный
-        // runtime-список. Всегда используем последнее состояние главного потока.
-        if (m_cryptoProEnabled)
-            accepted += probeCryptoProLibraries(m_cryptoProLibraries);
-        m_rows = m_nfcRows + accepted;
+    connect(this, &Diagnostics::backendRowsReady, this, [this](const QVariantList &rows) {
+        m_backendRows = rows;
         m_running = false;
-        emit rowsChanged();
+        rebuildRows();
         emit runningChanged();
-    });
+    }, Qt::QueuedConnection);
+}
+
+Diagnostics::~Diagnostics()
+{
+    m_task.waitForFinished();
 }
 
 void Diagnostics::refresh()
@@ -119,13 +110,22 @@ void Diagnostics::refresh()
         return;
     m_running = true;
     emit runningChanged();
-
-    m_nfcRows = probeNfc(); // быстрые D-Bus-проверки — в главном потоке
-    const bool includeCryptoPro = m_cryptoProEnabled;
-    const QStringList cryptoProLibraries = m_cryptoProLibraries;
-    QtConcurrent::run([this, includeCryptoPro, cryptoProLibraries]() {
-        probeBackends(includeCryptoPro, cryptoProLibraries);
+    m_task = QtConcurrent::run([this]() {
+        // В том числе два потенциально долгих вызова D-Bus.
+        QVariantList rows = probeNfc();
+        rows += probePcsc();
+        rows += probePkcs11();
+        emit backendRowsReady(rows);
     });
+}
+
+void Diagnostics::rebuildRows()
+{
+    // Версия и библиотеки CSP меняются в главном потоке, читаем их только здесь.
+    m_rows = m_backendRows;
+    if (m_cryptoProEnabled)
+        m_rows += probeCryptoProLibraries(m_cryptoProLibraries);
+    emit rowsChanged();
 }
 
 void Diagnostics::setCryptoProVersion(const QString &version)
@@ -134,18 +134,8 @@ void Diagnostics::setCryptoProVersion(const QString &version)
     if (m_cryptoProVersion == trimmed)
         return;
     m_cryptoProVersion = trimmed;
-    if (!m_cryptoProEnabled)
-        return;
-
-    QVariantList updated;
-    for (const QVariant &value : m_rows) {
-        const QString id = value.toMap().value(QStringLiteral("id")).toString();
-        if (id != QStringLiteral("cryptoprolib") && id != QStringLiteral("cryptoprover"))
-            updated.append(value);
-    }
-    updated += probeCryptoProLibraries(m_cryptoProLibraries);
-    m_rows = updated;
-    emit rowsChanged();
+    if (m_cryptoProEnabled)
+        rebuildRows();
 }
 
 void Diagnostics::setCryptoProLibraries(const QStringList &paths)
@@ -156,19 +146,8 @@ void Diagnostics::setCryptoProLibraries(const QStringList &paths)
     if (m_cryptoProLibraries == normalized)
         return;
     m_cryptoProLibraries = normalized;
-    if (!m_cryptoProEnabled)
-        return;
-
-    QVariantList updated;
-    for (const QVariant &value : m_rows) {
-        const QString rowId = value.toMap().value(QStringLiteral("id")).toString();
-        if (rowId != QStringLiteral("cryptoprolib")
-                && rowId != QStringLiteral("cryptoprover"))
-            updated.append(value);
-    }
-    updated += probeCryptoProLibraries(m_cryptoProLibraries);
-    m_rows = updated;
-    emit rowsChanged();
+    if (m_cryptoProEnabled)
+        rebuildRows();
 }
 
 void Diagnostics::setCryptoProEnabled(bool enabled)
@@ -176,19 +155,7 @@ void Diagnostics::setCryptoProEnabled(bool enabled)
     if (m_cryptoProEnabled == enabled)
         return;
     m_cryptoProEnabled = enabled;
-    if (!enabled) {
-        QVariantList filtered;
-        for (const QVariant &value : m_rows) {
-            const QString rowId = value.toMap().value(QStringLiteral("id")).toString();
-            if (rowId != QStringLiteral("cryptoprolib")
-                    && rowId != QStringLiteral("cryptoprover"))
-                filtered.append(value);
-        }
-        if (filtered.size() != m_rows.size()) {
-            m_rows = filtered;
-            emit rowsChanged();
-        }
-    }
+    rebuildRows();
     emit cryptoProEnabledChanged();
 }
 
@@ -246,15 +213,6 @@ QVariantList Diagnostics::probeNfc() const
                         adapterCount > 0 ? 1 : (adapterCount == 0 ? -1 : 0),
                         details.join(QStringLiteral("; "))));
     return rows;
-}
-
-void Diagnostics::probeBackends(bool includeCryptoPro,
-                                const QStringList &cryptoProLibraries)
-{
-    QVariantList rows = probePcsc() + probePkcs11();
-    if (includeCryptoPro)
-        rows += probeCryptoProLibraries(cryptoProLibraries);
-    emit backendRowsReady(rows);
 }
 
 QVariantList Diagnostics::probeCryptoProLibraries(const QStringList &paths) const

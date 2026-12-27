@@ -6,6 +6,7 @@
 #include <QtConcurrent/QtConcurrent>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QMutex>
+#include <QtCore/QTimer>
 #include <QtCore/QStringList>
 #include <cstdio>
 
@@ -34,8 +35,8 @@ QString signatureOf(const QVariantList &cards)
 }
 } // namespace
 
-TokenWatcher::TokenWatcher(QObject *parent)
-    : QObject(parent)
+TokenWatcher::TokenWatcher(QObject *parent, QFunctionPointer getFunctionList)
+    : QObject(parent), m_getFunctionList(getFunctionList)
 {
     m_eventHelper.setProcessChannelMode(QProcess::SeparateChannels);
     connect(&m_eventHelper, &QProcess::readyReadStandardOutput,
@@ -49,7 +50,7 @@ TokenWatcher::TokenWatcher(QObject *parent)
     connect(&m_eventHelper, &QProcess::errorOccurred,
             this, &TokenWatcher::eventHelperError);
     connect(this, &TokenWatcher::snapshotReady,
-            this, &TokenWatcher::onSnapshotReady);
+            this, &TokenWatcher::onSnapshotReady, Qt::QueuedConnection);
 }
 
 TokenWatcher::~TokenWatcher()
@@ -137,6 +138,11 @@ void TokenWatcher::start()
 void TokenWatcher::refresh()
 {
     doSnapshot();
+    if (m_getFunctionList && !m_restartScheduled && !m_eventsUnsupported
+            && m_eventHelper.state() == QProcess::NotRunning) {
+        m_restartAttempts = 0;
+        startEventHelper();
+    }
 }
 
 void TokenWatcher::startEventHelper()
@@ -166,7 +172,10 @@ void TokenWatcher::readEventHelperOutput()
         m_eventHelperOutput.remove(0, newline + 1);
         if (line == QByteArray(kReadyMarker)) {
             m_eventHelperReady = true;
+            if (m_restartAttempts > 0)
+                doSnapshot(); // за время перезапуска могло измениться подключение
         } else if (line.startsWith(kEventMarker) && m_eventHelperReady) {
+            m_restartAttempts = 0;
             doSnapshot();
         }
     }
@@ -178,19 +187,36 @@ void TokenWatcher::eventHelperFinished(int exitCode, QProcess::ExitStatus exitSt
     if (m_stopping)
         return;
     m_eventHelperReady = false;
-    if (exitStatus == QProcess::NormalExit && exitCode == 7)
+    if (exitStatus == QProcess::NormalExit && exitCode == 7) {
+        m_eventsUnsupported = true;
         setStatus(QStringLiteral("Библиотека PKCS#11 не поддерживает C_WaitForSlotEvent"));
-    else
-        setStatus(QStringLiteral("Ожидание событий PKCS#11 остановлено"));
+        return;
+    }
+    scheduleRestart();
 }
 
 void TokenWatcher::eventHelperError(QProcess::ProcessError error)
 {
-    if (m_stopping || error == QProcess::Crashed)
+    if (!m_stopping && error == QProcess::FailedToStart)
+        scheduleRestart();
+}
+
+void TokenWatcher::scheduleRestart()
+{
+    // Только после сбоя процесса, без периодического опроса устройства.
+    if (m_stopping || m_restartScheduled || m_eventsUnsupported)
         return;
-    setStatus(error == QProcess::FailedToStart
-              ? QStringLiteral("Не удалось запустить ожидание событий PKCS#11")
-              : QStringLiteral("Ошибка ожидания событий PKCS#11"));
+    if (m_restartAttempts >= 4) {
+        setStatus(QStringLiteral("Наблюдение остановлено. Обновите список для повторного запуска"));
+        return;
+    }
+    m_restartScheduled = true;
+    setStatus(QStringLiteral("Перезапуск наблюдения за устройствами…"));
+    const int delayMs = 1000 << m_restartAttempts++;
+    QTimer::singleShot(delayMs, this, [this]() {
+        m_restartScheduled = false;
+        startEventHelper();
+    });
 }
 
 void TokenWatcher::doSnapshot()

@@ -123,11 +123,11 @@ struct WriteOutcome {
 // C_Initialize → C_OpenSession(R/W) → C_Login(USER) → op → перечитывание
 // объектов → C_Logout → C_CloseSession → C_Finalize. Операцию (генерация ключа,
 // импорт сертификата) выполняет op в залогиненной сессии и возвращает (ok, msg).
-// pinBytes обнуляется сразу после C_Login. Список объектов перечитывается всегда
-// (и при неуспехе op — показать текущее состояние токена).
+// После изменения перечитываем объекты даже при сбое операции. При CSR и CMS
+// список не меняется. Лишний проход особенно заметен при поднесении по NFC.
 WriteOutcome runTokenWrite(QFunctionPointer getFunctionList, qulonglong slotId,
-                           const QString &serial, QByteArray pinBytes,
-                           QFunctionPointer exGetTokenInfoExtended,
+                           const QString &serial, QByteArray &pinBytes,
+                           QFunctionPointer exGetTokenInfoExtended, bool refreshObjects,
                            const std::function<QPair<bool, QString>(CK_FUNCTION_LIST_PREFIX *, CK_SESSION_HANDLE)> &op)
 {
     WriteOutcome wo;
@@ -186,8 +186,10 @@ WriteOutcome runTokenWrite(QFunctionPointer getFunctionList, qulonglong slotId,
     wo.message = r.second;
 
     // Перечитываем объекты в той же залогиненной сессии — результат сразу виден.
-    wo.objects = pkcs11::listTokenObjects(fns, session, /*loggedIn*/ true);
-    wo.refreshed = true;
+    if (refreshObjects) {
+        wo.objects = pkcs11::listTokenObjects(fns, session, /*loggedIn*/ true);
+        wo.refreshed = true;
+    }
 
     fns->C_Logout(session);
     fns->C_CloseSession(session);
@@ -252,8 +254,8 @@ QPair<int, QString> runSessionOp(QFunctionPointer getFunctionList, qulonglong sl
 TokenSession::TokenSession(QObject *parent, QFunctionPointer getFunctionList)
     : QObject(parent), m_getFunctionList(getFunctionList)
 {
-    connect(this, &TokenSession::finished, this, &TokenSession::onFinished);
-    connect(this, &TokenSession::csrFinished, this, &TokenSession::onCsrFinished);
+    connect(this, &TokenSession::finished, this, &TokenSession::onFinished, Qt::QueuedConnection);
+    connect(this, &TokenSession::csrFinished, this, &TokenSession::onCsrFinished, Qt::QueuedConnection);
 }
 
 TokenSession::TokenSession(QObject *parent)
@@ -269,6 +271,15 @@ TokenSession::TokenSession(QObject *parent)
         m_exPkcs7Sign = m_library.resolve("C_EX_PKCS7Sign");
         m_exFreeBuffer = m_library.resolve("C_EX_FreeBuffer");
     }
+}
+
+TokenSession::~TokenSession()
+{
+    // m_busy допускает одну задачу. Библиотека и получатель результата
+    // должны оставаться живыми до закрытия сессии и выхода из рабочего потока.
+    m_task.waitForFinished();
+    forgetLogin();
+    m_pendingPin.fill('\0');
 }
 
 QString TokenSession::expectedSerial(qulonglong slot) const
@@ -474,9 +485,10 @@ void TokenSession::deleteObjects(qulonglong slotId, const QString &pin,
     const QByteArray idBytes = QByteArray::fromHex(idHex.toLatin1());
 
     const QString serial = expectedSerial(slotId);
-    QtConcurrent::run([this, slotId, serial, pinBytes, getFunctionList, exTok, idBytes, certificateDer,
+    m_task = QtConcurrent::run([this, slotId, serial, pinBytes, getFunctionList, exTok, idBytes, certificateDer,
                        keysToo]() mutable {
         const WriteOutcome wo = runTokenWrite(getFunctionList, slotId, serial, pinBytes, exTok,
+            /*refreshObjects*/ true,
             [&idBytes, &certificateDer, keysToo](CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session) {
                 return pkcs11::destroyObjects(fns, session, idBytes, certificateDer, keysToo);
             });
@@ -529,7 +541,7 @@ void TokenSession::deleteCertPublic(qulonglong slotId, const QString &idHex,
     const QVariantList keepObjects = m_objects;
 
     const QString serial = expectedSerial(slotId);
-    QtConcurrent::run([this, slotId, serial, getFunctionList, idBytes, certificateDer, keepObjects]() {
+    m_task = QtConcurrent::run([this, slotId, serial, getFunctionList, idBytes, certificateDer, keepObjects]() {
         QMutexLocker locker(&pkcs11::globalMutex());
 
         typedef CK_RV (*GetListFn)(CK_FUNCTION_LIST_PREFIX **);
@@ -678,7 +690,7 @@ void TokenSession::changeUserPin(qulonglong slotId, const QString &oldPin, const
     const QVariantList keepObjects = m_objects;
 
     const QString serial = expectedSerial(slotId);
-    QtConcurrent::run([this, slotId, serial, oldB, newB, getFunctionList, keepObjects]() mutable {
+    m_task = QtConcurrent::run([this, slotId, serial, oldB, newB, getFunctionList, keepObjects]() mutable {
         const QPair<int, QString> r = runSessionOp(getFunctionList, slotId, serial,
             [&oldB, &newB](CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s) {
                 // Рутокен требует вход пользователем перед сменой его PIN
@@ -725,7 +737,7 @@ void TokenSession::changeSoPin(qulonglong slotId, const QString &oldSoPin, const
     const QVariantList keepObjects = m_objects;
 
     const QString serial = expectedSerial(slotId);
-    QtConcurrent::run([this, slotId, serial, oldB, newB, getFunctionList, keepObjects]() mutable {
+    m_task = QtConcurrent::run([this, slotId, serial, oldB, newB, getFunctionList, keepObjects]() mutable {
         const QPair<int, QString> r = runSessionOp(getFunctionList, slotId, serial,
             [&oldB, &newB](CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s) {
                 if (!fns->C_Login || !fns->C_Logout || !fns->C_SetPIN)
@@ -771,7 +783,7 @@ void TokenSession::unblockUserPin(qulonglong slotId, const QString &soPin)
     const QVariantList keepObjects = m_objects;
 
     const QString serial = expectedSerial(slotId);
-    QtConcurrent::run([this, slotId, serial, soB, getFunctionList, exUnblock, keepObjects]() mutable {
+    m_task = QtConcurrent::run([this, slotId, serial, soB, getFunctionList, exUnblock, keepObjects]() mutable {
         const QPair<int, QString> r = runSessionOp(getFunctionList, slotId, serial,
             [&soB, exUnblock](CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s) {
                 ExUnblockUserPINFn unblock = reinterpret_cast<ExUnblockUserPINFn>(exUnblock);
@@ -817,7 +829,7 @@ void TokenSession::changeTokenLabel(qulonglong slotId, const QString &userPin, c
     const QVariantList keepObjects = m_objects;
 
     const QString serial = expectedSerial(slotId);
-    QtConcurrent::run([this, slotId, serial, pinB, labelB, getFunctionList, exSetName, keepObjects]() mutable {
+    m_task = QtConcurrent::run([this, slotId, serial, pinB, labelB, getFunctionList, exSetName, keepObjects]() mutable {
         const QPair<int, QString> r = runSessionOp(getFunctionList, slotId, serial,
             [&pinB, &labelB, exSetName](CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s) {
                 ExSetTokenNameFn setName = reinterpret_cast<ExSetTokenNameFn>(exSetName);
@@ -863,8 +875,9 @@ void TokenSession::generateKeyPair(qulonglong slotId, const QString &pin,
     QByteArray pinBytes = pin.toUtf8();
 
     const QString serial = expectedSerial(slotId);
-    QtConcurrent::run([this, slotId, serial, pinBytes, getFunctionList, exTok, algorithm, label]() mutable {
+    m_task = QtConcurrent::run([this, slotId, serial, pinBytes, getFunctionList, exTok, algorithm, label]() mutable {
         const WriteOutcome wo = runTokenWrite(getFunctionList, slotId, serial, pinBytes, exTok,
+            /*refreshObjects*/ true,
             [&algorithm, &label](CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session) {
                 if (!fns->C_GenerateKeyPair)
                     return qMakePair(false, QStringLiteral("Библиотека не предоставляет C_GenerateKeyPair"));
@@ -900,8 +913,9 @@ void TokenSession::importCertificate(qulonglong slotId, const QString &pin,
     QByteArray pinBytes = pin.toUtf8();
 
     const QString serial = expectedSerial(slotId);
-    QtConcurrent::run([this, slotId, serial, pinBytes, getFunctionList, exTok, filePath, label]() mutable {
+    m_task = QtConcurrent::run([this, slotId, serial, pinBytes, getFunctionList, exTok, filePath, label]() mutable {
         const WriteOutcome wo = runTokenWrite(getFunctionList, slotId, serial, pinBytes, exTok,
+            /*refreshObjects*/ true,
             [&filePath, &label](CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session) {
                 if (!fns->C_CreateObject)
                     return qMakePair(false, QStringLiteral("Библиотека не предоставляет C_CreateObject"));
@@ -952,9 +966,10 @@ void TokenSession::createCsr(qulonglong slotId, const QString &pin, const QStrin
     dn.email = email;
 
     const QString serial = expectedSerial(slotId);
-    QtConcurrent::run([this, slotId, serial, pinBytes, getFunctionList, exTok, idBytes, dn]() mutable {
+    m_task = QtConcurrent::run([this, slotId, serial, pinBytes, getFunctionList, exTok, idBytes, dn]() mutable {
         QString pem;
         const WriteOutcome wo = runTokenWrite(getFunctionList, slotId, serial, pinBytes, exTok,
+            /*refreshObjects*/ false,
             [&idBytes, &dn, &pem](CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session) {
                 const pkcs11::CsrResult r = pkcs11::createCsr(fns, session, idBytes, dn);
                 if (r.ok)
@@ -1019,10 +1034,12 @@ void TokenSession::signCms(qulonglong slotId, const QString &pin,
     const QByteArray certificateDer = QByteArray::fromBase64(certificateDerB64.toLatin1());
 
     const QString serial = expectedSerial(slotId);
-    QtConcurrent::run([this, slotId, serial, pinBytes, getFunctionList, exTok, exSign, exFree,
+    const QVariantList keepObjects = m_objects;
+    m_task = QtConcurrent::run([this, slotId, serial, pinBytes, getFunctionList, exTok, exSign, exFree, keepObjects,
                        idBytes, certificateDer, sourcePath, detached,
                        outputDir, outputName]() mutable {
         const WriteOutcome wo = runTokenWrite(getFunctionList, slotId, serial, pinBytes, exTok,
+            /*refreshObjects*/ false,
             [exSign, exFree, &idBytes, &certificateDer, &sourcePath, detached,
              &outputDir, &outputName](CK_FUNCTION_LIST_PREFIX *fns,
                                       CK_SESSION_HANDLE session) {
@@ -1033,7 +1050,7 @@ void TokenSession::signCms(qulonglong slotId, const QString &pin,
                 return qMakePair(cms.ok, cms.message);
             });
         pinBytes.fill('\0');
-        emit finished(wo.outcome, wo.message, wo.objects, wo.refreshed);
+        emit finished(wo.outcome, wo.message, keepObjects);
     });
 }
 
@@ -1079,7 +1096,7 @@ void TokenSession::run(qulonglong slotId, const QString &pin, bool doLogin)
     QByteArray pinBytes = pin.toUtf8();
 
     const QString serial = expectedSerial(slotId);
-    QtConcurrent::run([this, slotId, serial, pinBytes, getFunctionList, exTok, doLogin]() mutable {
+    m_task = QtConcurrent::run([this, slotId, serial, pinBytes, getFunctionList, exTok, doLogin]() mutable {
         int outcome = doLogin ? -1 : 0;
         QString message;
         QVariantList objects;
@@ -1166,7 +1183,7 @@ void TokenSession::onFinished(int outcome, const QString &message, const QVarian
     if (m_pendingIsLogin) {
         if (outcome == 1 && !m_targetNfc && usbPresent(m_pendingSlot, m_targetSerial)) {
             m_cachedSerial = m_targetSerial;
-            m_cachedPin = m_pendingPin;
+            m_cachedPin.swap(m_pendingPin);
             m_cachedSlot = m_pendingSlot;
             m_loggedIn = true;
         } else {

@@ -20,7 +20,7 @@ class TokenWatcher : public QObject
     Q_PROPERTY(bool libraryReady READ libraryReady NOTIFY statusChanged)
 
 public:
-    explicit TokenWatcher(QObject *parent = nullptr);
+    explicit TokenWatcher(QObject *parent = nullptr, QFunctionPointer getFunctionList = nullptr);
     ~TokenWatcher() override;
 
     static int runSlotEventHelper();
@@ -39,6 +39,7 @@ signals:
 
 private:
     void startEventHelper();
+    void scheduleRestart();
     void readEventHelperOutput();
     void eventHelperFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void eventHelperError(QProcess::ProcessError error);
@@ -57,6 +58,9 @@ private:
     bool m_snapshotRunning = false;
     bool m_snapshotPending = false;
     bool m_eventHelperReady = false;
+    bool m_restartScheduled = false;
+    bool m_eventsUnsupported = false;
+    int m_restartAttempts = 0;
     bool m_stopping = false;
 };
 

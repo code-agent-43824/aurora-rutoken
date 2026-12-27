@@ -100,7 +100,7 @@ if grep -Fq 'pageStack.push(Qt.resolvedUrl("CryptoProPage.qml"))' "$TOKENS_PAGE"
 fi
 grep -Fq 'if (!m_enabled)' "$CRYPTOPRO_SOURCE"
 grep -Fq 'probeCryptoProLibraries' "$DIAGNOSTICS_SOURCE"
-grep -Fq 'if (includeCryptoPro)' "$DIAGNOSTICS_SOURCE"
+grep -Fq 'if (m_cryptoProEnabled)' "$DIAGNOSTICS_SOURCE"
 
 # Состояние Cryptoki общее на процесс: каждый файл, выполняющий цикл
 # C_Initialize…C_Finalize, обязан брать общий мьютекс (src/pkcs11_guard.h).
@@ -328,7 +328,7 @@ if grep -Fq 'cryptoProSession.refresh();' src/main.cpp; then
 fi
 # Двойной источник и единственная строка версии в диагностике.
 grep -Fq 'qsTr("PKCS#11 and CryptoPro CSP")' "$TOKEN_PAGE"
-grep -Fq 'rowId != QStringLiteral("cryptoprover")' src/diagnostics.cpp
+test "$(grep -Fc 'makeRow(QStringLiteral("cryptoprover")' "$DIAGNOSTICS_SOURCE")" = 1
 if grep -Fq 'var label = container.name ? container.name' "$TOKEN_PAGE"; then
     echo "Container path must not be the card title" >&2
     exit 1

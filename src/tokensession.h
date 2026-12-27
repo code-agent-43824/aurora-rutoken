@@ -3,6 +3,7 @@
 
 #include <QtCore/QByteArray>
 #include <QtCore/QObject>
+#include <QtCore/QFuture>
 #include <QtCore/QLibrary>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
@@ -46,6 +47,7 @@ class TokenSession : public QObject
 
 public:
     explicit TokenSession(QObject *parent = nullptr);
+    ~TokenSession() override;
 
     TokenSession(QObject *parent, QFunctionPointer getFunctionList);
     Q_INVOKABLE void openUsb(qulonglong slotId, const QString &serial);
@@ -210,6 +212,7 @@ private:
     QFunctionPointer m_exUnblockUserPin = nullptr;
     QFunctionPointer m_exPkcs7Sign = nullptr;
     QFunctionPointer m_exFreeBuffer = nullptr;
+    QFuture<void> m_task;
     bool m_busy = false;
     int m_outcome = 0;
     QString m_result;

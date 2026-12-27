@@ -1,6 +1,8 @@
 #include "pkcs11_objects.h"
 #include "pkcs11_query.h"
 #include "tokensession.h"
+#include "diagnostics.h"
+#include "tokenwatcher.h"
 #include "exportfile.h"
 #include "cryptoprosession.h"
 #include <cstdio>
@@ -16,7 +18,7 @@ using Handles = QVector<CK_OBJECT_HANDLE>;
 enum Failure { None, Init, Fetch, Final, Class, Value, RemoveCert, RemoveKey };
 Failure failAt;
 Handles pending, removed;
-int idCalls, finalCalls, loginCalls;
+int idCalls, finalCalls, loginCalls, sessionEnds;
 QByteArray deviceSerial;
 
 QVariantMap device(int slot, const QString &serial, const QString &connection)
@@ -27,7 +29,8 @@ QVariantMap device(int slot, const QString &serial, const QString &connection)
 CK_FUNCTION_LIST_PREFIX fakeApi()
 {
     CK_FUNCTION_LIST_PREFIX api = {};
-    api.C_Initialize = api.C_Finalize = [](void *) { return CKR_OK; };
+    api.C_Initialize = [](void *) { return CKR_OK; };
+    api.C_Finalize = [](void *) { ++sessionEnds; return CKR_OK; };
     api.C_OpenSession = [](CK_SLOT_ID slot, CK_FLAGS, void *, void *, CK_SESSION_HANDLE *s) {
         *s = slot;
         return CKR_OK;
@@ -127,7 +130,7 @@ private slots:
     {
         removed.clear();
         deviceSerial = "A";
-        loginCalls = idCalls = finalCalls = 0;
+        sessionEnds = loginCalls = idCalls = finalCalls = 0;
         failAt = None;
     }
 
@@ -231,6 +234,50 @@ private slots:
         QCOMPARE(QDir(dir).entryList(QDir::Hidden | QDir::Files).size(), 3);
     }
 
+    void closingWaitsForSession()
+    {
+        {
+            TokenSession session(nullptr, reinterpret_cast<QFunctionPointer>(listFunctions));
+            session.openUsb(1, "A");
+            QVERIFY(session.busy());
+        }
+        QCOMPARE(sessionEnds, 1);
+    }
+
+    void diagnosticsUsesLatestVersion()
+    {
+        Diagnostics diagnostics;
+        diagnostics.setCryptoProEnabled(true);
+        diagnostics.setCryptoProVersion("old");
+        diagnostics.setCryptoProVersion("new");
+        int versions = 0;
+        for (const auto &row : diagnostics.rows()) {
+            if (row.toMap().value("id") == "cryptoprover") {
+                ++versions;
+                QCOMPARE(row.toMap().value("detail").toString(), QString("new"));
+            }
+        }
+        QCOMPARE(versions, 1);
+        diagnostics.setCryptoProEnabled(false);
+        QVERIFY(diagnostics.rows().isEmpty());
+    }
+
+    void restartMonitorAfterTransientFailure()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("attempts");
+        qputenv("MOCK_MONITOR_LOG", path.toUtf8());
+        TokenWatcher watcher(nullptr, reinterpret_cast<QFunctionPointer>(listFunctions));
+        watcher.start();
+        QTRY_COMPARE(QFileInfo(path).size(), qint64(2));
+        QTRY_VERIFY(watcher.status().contains("C_WaitForSlotEvent"));
+        watcher.refresh();
+        QTest::qWait(100);
+        QCOMPARE(QFileInfo(path).size(), qint64(2));
+        qunsetenv("MOCK_MONITOR_LOG");
+    }
+
     void selectObjects()
     {
         QVERIFY(pkcs11::destroyObjects(&api, 1, "x", "A", true).first);
@@ -283,6 +330,12 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     // В дочерних процессах нет обращения к библиотекам или устройству.
+    if (app.arguments().value(1) == "--pkcs11-slot-event-helper") {
+        QFile log(QString::fromUtf8(qgetenv("MOCK_MONITOR_LOG")));
+        if (!log.open(QFile::Append) || log.write("x") != 1 || !log.flush())
+            return 1;
+        return log.size() == 1 ? 8 : 7; // временная ошибка, затем функция не поддерживается
+    }
     if (app.arguments().value(1) == "--cryptopro-write-helper") {
         QFile input;
         if (!input.open(stdin, QIODevice::ReadOnly))

@@ -1,7 +1,7 @@
 Name:       ru.codeagent43824.rutokentestapp
 Summary:    Rutoken ECP 3.0 test application
 Version:    1.3.1
-Release:    5
+Release:    6
 Group:      Qt/Qt
 License:    MIT
 URL:        https://github.com/code-agent-43824/aurora-rutoken
@@ -52,6 +52,9 @@ exact duplicates. CryptoPro CSP is not bundled or required.
 %{_datadir}/icons/hicolor/*/apps/%{name}.png
 
 %changelog
+* Sun Dec 27 2026 Codex - 1.3.1-6
+- Wait for token and diagnostics workers and restart the event listener after transient failures.
+
 * Sun Dec 27 2026 Codex - 1.3.1-5
 - Prevent overwriting certificates and requests and check temporary file writes.
 

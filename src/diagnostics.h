@@ -2,6 +2,7 @@
 #define DIAGNOSTICS_H
 
 #include <QtCore/QObject>
+#include <QtCore/QFuture>
 #include <QtCore/QVariantList>
 #include <QtCore/QStringList>
 
@@ -21,6 +22,7 @@ class Diagnostics : public QObject
 
 public:
     explicit Diagnostics(QObject *parent = nullptr);
+    ~Diagnostics() override;
 
     bool running() const { return m_running; }
     QVariantList rows() const { return m_rows; }
@@ -38,16 +40,16 @@ signals:
     void backendRowsReady(const QVariantList &backendRows); // из рабочего потока
 
 private:
-    void probeBackends(bool includeCryptoPro,
-                       const QStringList &cryptoProLibraries); // рабочий поток
+    void rebuildRows();
     QVariantList probePcsc() const;
     QVariantList probePkcs11() const;
     QVariantList probeCryptoProLibraries(const QStringList &paths) const;
-    QVariantList probeNfc() const;        // главный поток (QtDBus)
+    QVariantList probeNfc() const;
 
     bool m_running = false;
     QVariantList m_rows;
-    QVariantList m_nfcRows;
+    QFuture<void> m_task;
+    QVariantList m_backendRows;
     bool m_cryptoProEnabled = false;
     QStringList m_cryptoProLibraries;
     QString m_cryptoProVersion;
