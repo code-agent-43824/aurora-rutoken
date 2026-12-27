@@ -8,7 +8,7 @@
 # Проверяется ТОЛЬКО синтаксис и типы (-fsyntax-only) обычным g++ с системными
 # заголовками Qt5. Это не замена сборке: целевая система — Аврора с Qt 5.6 на
 # armv7hl, здесь же Qt новее, поэтому предупреждения о deprecated ожидаемы и
-# игнорируются, а сверяются только ошибки.
+# игнорируются при успешном завершении компилятора.
 #
 # src/main.cpp пропускается: ему нужен auroraapp.h, которого вне PSDK нет.
 set -eu
@@ -32,7 +32,7 @@ for source in src/*.cpp; do
     case "$source" in
         src/main.cpp) continue ;;
     esac
-    errors=$(g++ -fsyntax-only -std=c++11 -fPIC -I. \
+    if ! diagnostics=$(g++ -fsyntax-only -std=c++11 -fPIC -I. \
         -isystem "$QT_INCLUDE" \
         -isystem "$QT_INCLUDE/QtCore" \
         -isystem "$QT_INCLUDE/QtNetwork" \
@@ -41,10 +41,8 @@ for source in src/*.cpp; do
         -isystem "$QT_INCLUDE/QtQuick" \
         -isystem "$QT_INCLUDE/QtDBus" \
         -isystem "$QT_INCLUDE/QtConcurrent" \
-        "$source" 2>&1 | grep -E "error:" || true)
-    if [ -n "$errors" ]; then
-        echo "$source:" >&2
-        echo "$errors" >&2
+        "$source" 2>&1); then
+        printf '%s\n' "$source:" "$diagnostics" >&2
         status=1
     fi
 done

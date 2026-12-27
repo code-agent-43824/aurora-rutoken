@@ -10,6 +10,35 @@ env:
   PSDK_BUILD: "5.2.1.200"
 
 jobs:
+  test-qt:
+    name: Qt 5 regression tests
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt 5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qtbase5-dev
+      - name: Check syntax and detect a failed compiler without matching its output
+        run: |
+          sh ci/syntax-check.sh
+          stub=$(mktemp -d)
+          printf '%s\n' '#!/bin/sh' 'echo "simulated compiler stop" >&2' 'exit 1' >"$stub/g++"
+          chmod +x "$stub/g++"
+          if PATH="$stub:$PATH" sh ci/syntax-check.sh >"$stub/output" 2>&1; then
+            echo "Syntax check ignored a failed compiler" >&2
+            exit 1
+          fi
+          grep -m1 'simulated compiler stop' "$stub/output"
+      - name: Run QtTest without hardware
+        run: |
+          cd "$(mktemp -d)"
+          QT_SELECT=qt5 qmake "$GITHUB_WORKSPACE/tests/regressions.pro"
+          make -j2
+          ./regressions
+
   # Гарантирует существование релиза ci-latest ДО параллельной заливки из
   # matrix-сборки, чтобы обе архитектуры не пытались создать релиз одновременно.
   prepare-release:
@@ -34,7 +63,7 @@ jobs:
 
   build-rpm:
     name: Build and verify ${{ matrix.arch }}
-    needs: [prepare-release]
+    needs: [prepare-release, test-qt]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
