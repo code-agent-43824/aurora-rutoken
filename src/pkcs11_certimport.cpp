@@ -1,6 +1,6 @@
 #include "pkcs11_certimport.h"
 #include "pkcs11_errors.h"
-#include "pkcs11_minimal.h"
+#include "pkcs11_query.h"
 
 #include <QtCore/QByteArray>
 #include <QtCore/QCryptographicHash>
@@ -166,58 +166,23 @@ QByteArray reversedBytes(const QByteArray &a)
     return r;
 }
 
-// --- Чтение атрибутов токена -----------------------------------------------
-QByteArray readByteAttr(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s,
-                        CK_OBJECT_HANDLE o, CK_ATTRIBUTE_TYPE type)
-{
-    CK_ATTRIBUTE a;
-    a.type = type;
-    a.pValue = nullptr;
-    a.ulValueLen = 0;
-    if (fns->C_GetAttributeValue(s, o, &a, 1) != CKR_OK)
-        return QByteArray();
-    if (a.ulValueLen == CK_UNAVAILABLE_INFORMATION || a.ulValueLen == 0)
-        return QByteArray();
-    QByteArray buf(static_cast<int>(a.ulValueLen), '\0');
-    a.pValue = buf.data();
-    if (fns->C_GetAttributeValue(s, o, &a, 1) != CKR_OK)
-        return QByteArray();
-    return buf;
-}
-
-QVector<CK_OBJECT_HANDLE> findByClass(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s,
-                                      CK_OBJECT_CLASS cls)
-{
-    QVector<CK_OBJECT_HANDLE> r;
-    CK_ATTRIBUTE tmpl;
-    tmpl.type = CKA_CLASS;
-    tmpl.pValue = &cls;
-    tmpl.ulValueLen = sizeof(cls);
-    if (fns->C_FindObjectsInit(s, &tmpl, 1) != CKR_OK)
-        return r;
-    CK_OBJECT_HANDLE batch[32];
-    CK_ULONG found = 0;
-    while (fns->C_FindObjects(s, batch, 32, &found) == CKR_OK && found > 0) {
-        for (CK_ULONG i = 0; i < found; ++i)
-            r.append(batch[i]);
-        if (found < 32)
-            break;
-    }
-    fns->C_FindObjectsFinal(s);
-    return r;
-}
+using pkcs11::readByteAttr;
 
 // Ищем на токене открытый ключ, совпадающий с ключом сертификата; возвращаем его
 // CKA_ID (пустой — если не найден). Для RSA сравниваем modulus; для ГОСТ —
 // CKA_VALUE (распакованный) в прямом и обратном порядке байт (порядок координат
 // у ГОСТ между сертификатом и токеном может различаться).
-QByteArray matchKeyId(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s, const CertFields &cf)
+QByteArray matchKeyId(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s, const CertFields &cf, QString &error)
 {
     const QByteArray certGost = unwrapOctetString(cf.spkiPublicKey);
     const QByteArray certGostRev = reversedBytes(certGost);
     const QByteArray certRsaMod = rsaModulusFromSpk(cf.spkiPublicKey);
 
-    const QVector<CK_OBJECT_HANDLE> pubs = findByClass(fns, s, CKO_PUBLIC_KEY);
+    QVector<CK_OBJECT_HANDLE> pubs;
+    if (!pkcs11::findByClass(fns, s, CKO_PUBLIC_KEY, pubs)) {
+        error = QStringLiteral("Не удалось проверить открытые ключи");
+        return QByteArray();
+    }
     for (int i = 0; i < pubs.size(); ++i) {
         const CK_OBJECT_HANDLE o = pubs.at(i);
         CK_ULONG kt = 0;
@@ -244,17 +209,26 @@ QByteArray matchKeyId(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s, const C
 
 // Лежит ли на токене сертификат с точно такими байтами. Два одинаковых объекта —
 // это один сертификат (docs/OBJECT_MODEL.md, раздел 2), поэтому копию не создаём.
-bool certificateExists(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s, const QByteArray &der)
+bool certificateExists(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s, const QByteArray &der,
+                       QString &error)
 {
-    const QVector<CK_OBJECT_HANDLE> certs = findByClass(fns, s, CKO_CERTIFICATE);
-    for (int i = 0; i < certs.size(); ++i) {
-        if (readByteAttr(fns, s, certs.at(i), CKA_VALUE) == der)
+    QVector<CK_OBJECT_HANDLE> certs;
+    if (!pkcs11::findByClass(fns, s, CKO_CERTIFICATE, certs)) {
+        error = QStringLiteral("Не удалось проверить список сертификатов");
+        return false;
+    }
+    for (CK_OBJECT_HANDLE cert : certs) {
+        const QByteArray value = readByteAttr(fns, s, cert, CKA_VALUE);
+        if (value.isEmpty()) {
+            error = QStringLiteral("Не удалось прочитать сертификат на устройстве");
+            return false;
+        }
+        if (value == der)
             return true;
     }
     return false;
 }
 
-// Прочитать файл и вернуть DER: PEM декодируется из base64, сырой DER — как есть.
 QByteArray readCertDer(const QString &filePath, QString &err)
 {
     QString path = filePath;
@@ -328,10 +302,13 @@ ImportResult importCertificateFromFile(CK_FUNCTION_LIST_PREFIX *fns, unsigned lo
         return res;
     }
 
-    if (certificateExists(fns, session, der)) {
+    if (certificateExists(fns, session, der, res.message)) {
         res.message = QStringLiteral("Этот сертификат уже есть на Рутокене — копия не создана");
         return res;
     }
+
+    if (!res.message.isEmpty())
+        return res;
 
     // Метка: пользовательская → иначе Common Name из тела → иначе «imported».
     QByteArray labelBytes = label.toUtf8();
@@ -344,7 +321,9 @@ ImportResult importCertificateFromFile(CK_FUNCTION_LIST_PREFIX *fns, unsigned lo
     }
 
     // Приклеивание к паре по открытому ключу; иначе CKA_ID = SHA-1 от ключа.
-    QByteArray id = matchKeyId(fns, session, cf);
+    QByteArray id = matchKeyId(fns, session, cf, res.message);
+    if (!res.message.isEmpty())
+        return res;
     const bool attached = !id.isEmpty();
     if (id.isEmpty())
         id = QCryptographicHash::hash(unwrapOctetString(cf.spkiPublicKey), QCryptographicHash::Sha1);

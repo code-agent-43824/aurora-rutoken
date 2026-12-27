@@ -171,12 +171,14 @@ public:
 
 signals:
     void changed();
-    void finished(int outcome, const QString &message, const QVariantList &objects); // из рабочего потока
+    void finished(int outcome, const QString &message, const QVariantList &objects,
+                  bool refreshed = false); // из рабочего потока
     void csrFinished(int outcome, const QString &message, const QString &pem);        // из рабочего потока
 
 private:
     void run(qulonglong slotId, const QString &pin, bool doLogin);
-    void onFinished(int outcome, const QString &message, const QVariantList &objects);
+    void onFinished(int outcome, const QString &message, const QVariantList &objects,
+                    bool refreshed);
     void onCsrFinished(int outcome, const QString &message, const QString &pem);
 
     QLibrary m_library;
@@ -211,6 +213,7 @@ private:
     QVariantList m_nfcCryptoProCertificates;
     QVariantList m_nfcCryptoProContainers;
     bool m_nfcAuthenticated = false;
+    bool m_writeRefreshed = false;
     // Серийники логически отключённых USB-токенов (скрыты до переподключения).
     QStringList m_suppressedUsb;
     // Текущая операция изменила пользовательский PIN → при успехе сбросить кэш входа.

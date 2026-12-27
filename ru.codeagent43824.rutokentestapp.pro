@@ -24,6 +24,7 @@ SOURCES += \
     src/pkcs11_guard.cpp \
     src/pkcs11_keygen.cpp \
     src/pkcs11_objects.cpp \
+    src/pkcs11_query.cpp \
     src/pkcs11_tokens.cpp \
     src/tokensession.cpp \
     src/tokenwatcher.cpp \
@@ -41,6 +42,7 @@ HEADERS += \
     src/pkcs11_keygen.h \
     src/pkcs11_minimal.h \
     src/pkcs11_objects.h \
+    src/pkcs11_query.h \
     src/pkcs11_tokens.h \
     src/tokensession.h \
     src/tokenwatcher.h \

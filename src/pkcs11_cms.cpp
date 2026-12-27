@@ -1,7 +1,7 @@
 #include "pkcs11_cms.h"
 
 #include "pkcs11_errors.h"
-#include "pkcs11_minimal.h"
+#include "pkcs11_query.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
@@ -26,57 +26,6 @@ typedef CK_RV (*ExPkcs7SignFn)(CK_SESSION_HANDLE, CK_BYTE *, CK_ULONG,
                                CK_OBJECT_HANDLE, CK_OBJECT_HANDLE *, CK_ULONG,
                                CK_ULONG);
 typedef CK_RV (*ExFreeBufferFn)(CK_BYTE *);
-
-QByteArray readAttr(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session,
-                    CK_OBJECT_HANDLE object, CK_ATTRIBUTE_TYPE type)
-{
-    CK_ATTRIBUTE attr;
-    attr.type = type;
-    attr.pValue = nullptr;
-    attr.ulValueLen = 0;
-    if (fns->C_GetAttributeValue(session, object, &attr, 1) != CKR_OK
-            || attr.ulValueLen == 0
-            || attr.ulValueLen == CK_UNAVAILABLE_INFORMATION) {
-        return QByteArray();
-    }
-    QByteArray value(static_cast<int>(attr.ulValueLen), '\0');
-    attr.pValue = value.data();
-    if (fns->C_GetAttributeValue(session, object, &attr, 1) != CKR_OK)
-        return QByteArray();
-    value.truncate(static_cast<int>(attr.ulValueLen));
-    return value;
-}
-
-QList<CK_OBJECT_HANDLE> findByClassAndId(CK_FUNCTION_LIST_PREFIX *fns,
-                                         CK_SESSION_HANDLE session,
-                                         CK_OBJECT_CLASS objectClass,
-                                         const QByteArray &idBytes)
-{
-    QList<CK_OBJECT_HANDLE> result;
-    CK_ATTRIBUTE attrs[2];
-    attrs[0].type = CKA_CLASS;
-    attrs[0].pValue = &objectClass;
-    attrs[0].ulValueLen = sizeof(objectClass);
-    attrs[1].type = CKA_ID;
-    attrs[1].pValue = const_cast<char *>(idBytes.constData());
-    attrs[1].ulValueLen = static_cast<CK_ULONG>(idBytes.size());
-
-    CK_RV rv = fns->C_FindObjectsInit(session, attrs, 2);
-    if (rv != CKR_OK)
-        return result;
-
-    for (;;) {
-        CK_OBJECT_HANDLE handles[8];
-        CK_ULONG found = 0;
-        rv = fns->C_FindObjects(session, handles, 8, &found);
-        if (rv != CKR_OK || found == 0)
-            break;
-        for (CK_ULONG i = 0; i < found; ++i)
-            result.append(handles[i]);
-    }
-    fns->C_FindObjectsFinal(session);
-    return result;
-}
 
 QString safeBaseName(const QString &requested, const QString &sourcePath, bool detached)
 {
@@ -210,11 +159,14 @@ CmsResult signFileCms(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle,
     }
 
     const CK_SESSION_HANDLE session = static_cast<CK_SESSION_HANDLE>(sessionHandle);
-    const QList<CK_OBJECT_HANDLE> certificates =
-        findByClassAndId(fns, session, CKO_CERTIFICATE, idBytes);
+    QVector<CK_OBJECT_HANDLE> certificates;
+    if (!findByClass(fns, session, CKO_CERTIFICATE, certificates, idBytes)) {
+        result.message = QStringLiteral("Ошибка поиска объектов на устройстве");
+        return result;
+    }
     CK_OBJECT_HANDLE certificate = 0;
     for (CK_OBJECT_HANDLE handle : certificates) {
-        if (readAttr(fns, session, handle, CKA_VALUE) == certificateDer) {
+        if (readByteAttr(fns, session, handle, CKA_VALUE) == certificateDer) {
             certificate = handle;
             break;
         }
@@ -225,8 +177,11 @@ CmsResult signFileCms(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle,
         return result;
     }
 
-    const QList<CK_OBJECT_HANDLE> privateKeys =
-        findByClassAndId(fns, session, CKO_PRIVATE_KEY, idBytes);
+    QVector<CK_OBJECT_HANDLE> privateKeys;
+    if (!findByClass(fns, session, CKO_PRIVATE_KEY, privateKeys, idBytes)) {
+        result.message = QStringLiteral("Ошибка поиска объектов на устройстве");
+        return result;
+    }
     if (privateKeys.isEmpty()) {
         result.message = QStringLiteral("Закрытый ключ выбранного сертификата не найден");
         return result;

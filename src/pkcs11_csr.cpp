@@ -1,6 +1,6 @@
 #include "pkcs11_csr.h"
 #include "pkcs11_errors.h"
-#include "pkcs11_minimal.h"
+#include "pkcs11_query.h"
 
 #include <QtCore/QByteArray>
 
@@ -89,44 +89,7 @@ QByteArray asOctetString(const QByteArray &v)
     return isWholeOctetString(v) ? v : octetString(v);
 }
 
-// --- Чтение атрибутов токена -----------------------------------------------
-QByteArray readAttr(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s,
-                    CK_OBJECT_HANDLE o, CK_ATTRIBUTE_TYPE type)
-{
-    CK_ATTRIBUTE a;
-    a.type = type;
-    a.pValue = nullptr;
-    a.ulValueLen = 0;
-    if (fns->C_GetAttributeValue(s, o, &a, 1) != CKR_OK)
-        return QByteArray();
-    if (a.ulValueLen == CK_UNAVAILABLE_INFORMATION || a.ulValueLen == 0)
-        return QByteArray();
-    QByteArray buf(static_cast<int>(a.ulValueLen), '\0');
-    a.pValue = buf.data();
-    if (fns->C_GetAttributeValue(s, o, &a, 1) != CKR_OK)
-        return QByteArray();
-    return buf;
-}
-
-// Найти один объект заданного класса с заданным CKA_ID.
-CK_OBJECT_HANDLE findByClassAndId(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s,
-                                  CK_OBJECT_CLASS cls, const QByteArray &idBytes)
-{
-    CK_ATTRIBUTE tmpl[2];
-    tmpl[0].type = CKA_CLASS;
-    tmpl[0].pValue = &cls;
-    tmpl[0].ulValueLen = sizeof(cls);
-    tmpl[1].type = CKA_ID;
-    tmpl[1].pValue = const_cast<char *>(idBytes.constData());
-    tmpl[1].ulValueLen = static_cast<CK_ULONG>(idBytes.size());
-    if (fns->C_FindObjectsInit(s, tmpl, 2) != CKR_OK)
-        return 0;
-    CK_OBJECT_HANDLE h = 0;
-    CK_ULONG found = 0;
-    fns->C_FindObjects(s, &h, 1, &found);
-    fns->C_FindObjectsFinal(s);
-    return found > 0 ? h : 0;
-}
+using pkcs11::readByteAttr;
 
 CK_ULONG readKeyType(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE s, CK_OBJECT_HANDLE o)
 {
@@ -193,12 +156,18 @@ CsrResult createCsr(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle,
         return res;
     }
 
-    const CK_OBJECT_HANDLE hPub = findByClassAndId(fns, session, CKO_PUBLIC_KEY, idBytes);
-    const CK_OBJECT_HANDLE hPriv = findByClassAndId(fns, session, CKO_PRIVATE_KEY, idBytes);
-    if (hPub == 0 || hPriv == 0) {
-        res.message = QStringLiteral("Ключевая пара по этому CKA_ID не найдена (нужны открытый и закрытый ключи)");
+    QVector<CK_OBJECT_HANDLE> pubs, privs;
+    if (!findByClass(fns, session, CKO_PUBLIC_KEY, pubs, idBytes)
+            || !findByClass(fns, session, CKO_PRIVATE_KEY, privs, idBytes)) {
+        res.message = QStringLiteral("Ошибка поиска ключей на устройстве");
         return res;
     }
+    if (pubs.size() != 1 || privs.size() != 1) {
+        res.message = QStringLiteral("По этому CKA_ID нужна ровно одна пара открытого и закрытого ключей");
+        return res;
+    }
+    const CK_OBJECT_HANDLE hPub = pubs.first();
+    const CK_OBJECT_HANDLE hPriv = privs.first();
 
     const CK_ULONG keyType = readKeyType(fns, session, hPub);
 
@@ -209,9 +178,9 @@ CsrResult createCsr(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle,
 
     if (keyType == CKK_GOSTR3410 || keyType == CKK_GOSTR3410_512) {
         const bool is512 = (keyType == CKK_GOSTR3410_512);
-        const QByteArray keyVal = readAttr(fns, session, hPub, CKA_VALUE);
-        const QByteArray p3410 = readAttr(fns, session, hPub, CKA_GOSTR3410_PARAMS); // DER OID
-        const QByteArray p3411 = readAttr(fns, session, hPub, CKA_GOSTR3411_PARAMS); // DER OID
+        const QByteArray keyVal = readByteAttr(fns, session, hPub, CKA_VALUE);
+        const QByteArray p3410 = readByteAttr(fns, session, hPub, CKA_GOSTR3410_PARAMS); // DER OID
+        const QByteArray p3411 = readByteAttr(fns, session, hPub, CKA_GOSTR3411_PARAMS); // DER OID
         if (keyVal.isEmpty() || p3410.isEmpty()) {
             res.message = QStringLiteral("Не удалось прочитать открытый ключ ГОСТ из Рутокена");
             return res;
@@ -229,8 +198,8 @@ CsrResult createCsr(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle,
                 : seq(oid({0x2A, 0x85, 0x03, 0x07, 0x01, 0x01, 0x03, 0x02}));
         mechType = is512 ? CKM_GOSTR3410_WITH_GOSTR3411_12_512 : CKM_GOSTR3410_WITH_GOSTR3411_12_256;
     } else if (keyType == CKK_RSA) {
-        const QByteArray modulus = readAttr(fns, session, hPub, CKA_MODULUS);
-        const QByteArray exponent = readAttr(fns, session, hPub, CKA_PUBLIC_EXPONENT);
+        const QByteArray modulus = readByteAttr(fns, session, hPub, CKA_MODULUS);
+        const QByteArray exponent = readByteAttr(fns, session, hPub, CKA_PUBLIC_EXPONENT);
         if (modulus.isEmpty() || exponent.isEmpty()) {
             res.message = QStringLiteral("Не удалось прочитать открытый ключ RSA из Рутокена");
             return res;

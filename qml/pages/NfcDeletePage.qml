@@ -135,15 +135,14 @@ Page {
         onTokensChanged: page.tryNfc()
     }
     // NFC: удаление завершилось — показать «уберите токен» + результат, обновить
-    // снимок объектов (при успехе), чтобы список сразу отражал удаление.
+    // снимок объектов (в том числе при частичном удалении), чтобы список сразу отражал удаление.
     Connections {
         target: tokenSession
         onChanged: {
             if (page.nfcStarted && !page.nfcDone && !tokenSession.busy
                     && tokenSession.outcome !== 0) {
                 page.nfcDone = true
-                if (tokenSession.outcome === 1)
-                    tokenSession.updateNfcObjects()
+                tokenSession.updateNfcObjects()
             }
         }
     }

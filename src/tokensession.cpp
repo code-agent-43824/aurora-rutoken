@@ -101,6 +101,7 @@ struct WriteOutcome {
     int outcome = -1;
     QString message;
     QVariantList objects;
+    bool refreshed = false;
 };
 
 // Общий цикл записи на токен под общим мьютексом PKCS#11:
@@ -170,6 +171,7 @@ WriteOutcome runTokenWrite(QFunctionPointer getFunctionList, qulonglong slotId, 
 
     // Перечитываем объекты в той же залогиненной сессии — результат сразу виден.
     wo.objects = pkcs11::listTokenObjects(fns, session, /*loggedIn*/ true);
+    wo.refreshed = true;
 
     fns->C_Logout(session);
     fns->C_CloseSession(session);
@@ -325,6 +327,7 @@ void TokenSession::deleteObjects(qulonglong slotId, const QString &pin,
 {
     if (m_busy)
         return;
+    m_writeRefreshed = false;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
     if (!m_getFunctionList) {
         m_outcome = -1;
@@ -333,7 +336,7 @@ void TokenSession::deleteObjects(qulonglong slotId, const QString &pin,
         return;
     }
     const QByteArray certificateDer = QByteArray::fromBase64(certificateDerB64.toLatin1());
-    if (certificateDer.isEmpty() && !keysToo) {
+    if (certificateDer.isEmpty() && (!keysToo || !certificateDerB64.isEmpty())) {
         m_outcome = -1;
         m_result = QStringLiteral("Не выбран объект для удаления");
         emit changed();
@@ -354,15 +357,10 @@ void TokenSession::deleteObjects(qulonglong slotId, const QString &pin,
                        keysToo]() mutable {
         const WriteOutcome wo = runTokenWrite(getFunctionList, slotId, pinBytes, exTok,
             [&idBytes, &certificateDer, keysToo](CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session) {
-                if (idBytes.isEmpty())
-                    return qMakePair(false, QStringLiteral("У объекта нет CKA_ID — удаление недоступно"));
-                const int n = pkcs11::destroyObjects(fns, session, idBytes, certificateDer, keysToo);
-                if (n > 0)
-                    return qMakePair(true, QStringLiteral("Удалено объектов: %1").arg(n));
-                return qMakePair(false, QStringLiteral("Объекты не найдены (уже удалены?)"));
+                return pkcs11::destroyObjects(fns, session, idBytes, certificateDer, keysToo);
             });
         pinBytes.fill('\0');
-        emit finished(wo.outcome, wo.message, wo.objects);
+        emit finished(wo.outcome, wo.message, wo.objects, wo.refreshed);
     });
 }
 
@@ -438,7 +436,7 @@ void TokenSession::deleteCertPublic(qulonglong slotId, const QString &idHex,
             return;
         }
 
-        const int n = pkcs11::destroyObjects(fns, session, idBytes, certificateDer, /*withKeys*/ false);
+        const auto result = pkcs11::destroyObjects(fns, session, idBytes, certificateDer, /*withKeys*/ false);
         // Без входа читаем только публичные объекты.
         const QVariantList objs = pkcs11::listTokenObjects(fns, session, /*loggedIn*/ false);
 
@@ -446,10 +444,7 @@ void TokenSession::deleteCertPublic(qulonglong slotId, const QString &idHex,
         if (owns)
             fns->C_Finalize(nullptr);
 
-        if (n > 0)
-            emit finished(1, QStringLiteral("Сертификат удалён"), objs);
-        else
-            emit finished(-1, QStringLiteral("Не удалось удалить сертификат без входа — введите PIN-код"), objs);
+        emit finished(result.first ? 1 : -1, result.second, objs);
     });
 }
 
@@ -496,7 +491,7 @@ void TokenSession::commitNfc(const QVariantMap &token, bool authenticated)
 
 void TokenSession::updateNfcObjects()
 {
-    if (m_nfcToken.isEmpty())
+    if (!m_writeRefreshed || m_nfcToken.isEmpty())
         return;
     m_nfcObjects = m_objects;
     // Все изменяющие NFC-операции, после которых вызывается этот метод,
@@ -726,6 +721,7 @@ void TokenSession::generateKeyPair(qulonglong slotId, const QString &pin,
 {
     if (m_busy)
         return;
+    m_writeRefreshed = false;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
     if (!m_getFunctionList) {
         m_outcome = -1;
@@ -752,7 +748,7 @@ void TokenSession::generateKeyPair(qulonglong slotId, const QString &pin,
                 return qMakePair(gen.ok, gen.message);
             });
         pinBytes.fill('\0');
-        emit finished(wo.outcome, wo.message, wo.objects);
+        emit finished(wo.outcome, wo.message, wo.objects, wo.refreshed);
     });
 }
 
@@ -761,6 +757,7 @@ void TokenSession::importCertificate(qulonglong slotId, const QString &pin,
 {
     if (m_busy)
         return;
+    m_writeRefreshed = false;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
     if (!m_getFunctionList) {
         m_outcome = -1;
@@ -788,7 +785,7 @@ void TokenSession::importCertificate(qulonglong slotId, const QString &pin,
                 return qMakePair(imp.ok, imp.message);
             });
         pinBytes.fill('\0');
-        emit finished(wo.outcome, wo.message, wo.objects);
+        emit finished(wo.outcome, wo.message, wo.objects, wo.refreshed);
     });
 }
 
@@ -800,6 +797,7 @@ void TokenSession::createCsr(qulonglong slotId, const QString &pin, const QStrin
 {
     if (m_busy)
         return;
+    m_writeRefreshed = false;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
     if (!m_getFunctionList) {
         m_outcome = -1;
@@ -907,7 +905,7 @@ void TokenSession::signCms(qulonglong slotId, const QString &pin,
                 return qMakePair(cms.ok, cms.message);
             });
         pinBytes.fill('\0');
-        emit finished(wo.outcome, wo.message, wo.objects);
+        emit finished(wo.outcome, wo.message, wo.objects, wo.refreshed);
     });
 }
 
@@ -1026,8 +1024,10 @@ void TokenSession::run(qulonglong slotId, const QString &pin, bool doLogin)
     });
 }
 
-void TokenSession::onFinished(int outcome, const QString &message, const QVariantList &objects)
+void TokenSession::onFinished(int outcome, const QString &message, const QVariantList &objects,
+                              bool refreshed)
 {
+    m_writeRefreshed = refreshed;
     m_busy = false;
     m_outcome = outcome;
     m_result = message;

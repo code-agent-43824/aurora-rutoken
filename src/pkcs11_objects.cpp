@@ -1,6 +1,7 @@
 #include "pkcs11_objects.h"
+#include "pkcs11_errors.h"
 #include "pkcs11_certimport.h"
-#include "pkcs11_minimal.h"
+#include "pkcs11_query.h"
 
 #include <QtCore/QByteArray>
 #include <QtCore/QDateTime>
@@ -14,25 +15,7 @@ namespace {
 
 const QString kSource = QStringLiteral("PKCS#11");
 
-// Прочитать байтовый атрибут двухпроходно (сначала длина, потом значение).
-QByteArray readByteAttr(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session,
-                        CK_OBJECT_HANDLE obj, CK_ATTRIBUTE_TYPE type)
-{
-    CK_ATTRIBUTE attr;
-    attr.type = type;
-    attr.pValue = nullptr;
-    attr.ulValueLen = 0;
-    if (fns->C_GetAttributeValue(session, obj, &attr, 1) != CKR_OK)
-        return QByteArray();
-    if (attr.ulValueLen == CK_UNAVAILABLE_INFORMATION || attr.ulValueLen == 0)
-        return QByteArray();
-
-    QByteArray buffer(static_cast<int>(attr.ulValueLen), '\0');
-    attr.pValue = buffer.data();
-    if (fns->C_GetAttributeValue(session, obj, &attr, 1) != CKR_OK)
-        return QByteArray();
-    return buffer;
-}
+using pkcs11::readByteAttr;
 
 bool readUlongAttr(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session,
                    CK_OBJECT_HANDLE obj, CK_ATTRIBUTE_TYPE type, CK_ULONG &out)
@@ -43,61 +26,6 @@ bool readUlongAttr(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session,
     attr.ulValueLen = sizeof(out);
     return fns->C_GetAttributeValue(session, obj, &attr, 1) == CKR_OK
             && attr.ulValueLen == sizeof(out);
-}
-
-QVector<CK_OBJECT_HANDLE> findByClass(CK_FUNCTION_LIST_PREFIX *fns,
-                                      CK_SESSION_HANDLE session, CK_OBJECT_CLASS cls)
-{
-    QVector<CK_OBJECT_HANDLE> result;
-    CK_ATTRIBUTE tmpl;
-    tmpl.type = CKA_CLASS;
-    tmpl.pValue = &cls;
-    tmpl.ulValueLen = sizeof(cls);
-    if (fns->C_FindObjectsInit(session, &tmpl, 1) != CKR_OK)
-        return result;
-
-    CK_OBJECT_HANDLE batch[32];
-    CK_ULONG found = 0;
-    while (fns->C_FindObjects(session, batch, 32, &found) == CKR_OK && found > 0) {
-        for (CK_ULONG i = 0; i < found; ++i)
-            result.append(batch[i]);
-        if (found < 32)
-            break;
-    }
-    fns->C_FindObjectsFinal(session);
-    return result;
-}
-
-// Объекты с заданным CKA_ID. Если onlyCertificate — дополнительно фильтруем по
-// CKA_CLASS=CKO_CERTIFICATE (шаблон из двух атрибутов), иначе — любой класс.
-QVector<CK_OBJECT_HANDLE> findByCkaId(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session,
-                                     const QByteArray &id, bool onlyCertificate)
-{
-    QVector<CK_OBJECT_HANDLE> result;
-    if (id.isEmpty())
-        return result;
-    CK_OBJECT_CLASS certClass = CKO_CERTIFICATE;
-    CK_ATTRIBUTE tmpl[2];
-    tmpl[0].type = CKA_ID;
-    tmpl[0].pValue = const_cast<char *>(id.constData());
-    tmpl[0].ulValueLen = static_cast<CK_ULONG>(id.size());
-    tmpl[1].type = CKA_CLASS;
-    tmpl[1].pValue = &certClass;
-    tmpl[1].ulValueLen = sizeof(certClass);
-    const CK_ULONG count = onlyCertificate ? 2 : 1;
-    if (fns->C_FindObjectsInit(session, tmpl, count) != CKR_OK)
-        return result;
-
-    CK_OBJECT_HANDLE batch[32];
-    CK_ULONG found = 0;
-    while (fns->C_FindObjects(session, batch, 32, &found) == CKR_OK && found > 0) {
-        for (CK_ULONG i = 0; i < found; ++i)
-            result.append(batch[i]);
-        if (found < 32)
-            break;
-    }
-    fns->C_FindObjectsFinal(session);
-    return result;
 }
 
 QString keyTypeName(CK_ULONG keyType)
@@ -114,12 +42,6 @@ QString keyTypeName(CK_ULONG keyType)
 QString labelOf(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session, CK_OBJECT_HANDLE obj)
 {
     return QString::fromUtf8(readByteAttr(fns, session, obj, CKA_LABEL));
-}
-
-// CKA_ID для точного сопоставления сертификата и ключа (всегда hex).
-QString idHexOf(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session, CK_OBJECT_HANDLE obj)
-{
-    return QString::fromLatin1(readByteAttr(fns, session, obj, CKA_ID).toHex());
 }
 
 // CKA_ID для показа: если первые (до) 3 байта — печатные ASCII, считаем его
@@ -143,11 +65,6 @@ QString displayId(const QByteArray &id)
         text.append(QChar(static_cast<ushort>(printable ? c : '.')));
     }
     return text;
-}
-
-QString idDisplayOf(CK_FUNCTION_LIST_PREFIX *fns, CK_SESSION_HANDLE session, CK_OBJECT_HANDLE obj)
-{
-    return displayId(readByteAttr(fns, session, obj, CKA_ID));
 }
 
 QString firstInfo(const QStringList &values)
@@ -224,11 +141,14 @@ QVariantList listTokenObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessio
     if (loggedIn) {
         const CK_OBJECT_CLASS keyClasses[2] = { CKO_PRIVATE_KEY, CKO_PUBLIC_KEY };
         for (int k = 0; k < 2; ++k) {
-            const QVector<CK_OBJECT_HANDLE> handles = findByClass(fns, session, keyClasses[k]);
+            QVector<CK_OBJECT_HANDLE> handles;
+            if (!findByClass(fns, session, keyClasses[k], handles))
+                return QVariantList();
             for (int i = 0; i < handles.size(); ++i) {
                 const CK_OBJECT_HANDLE obj = handles.at(i);
-                const QString idHex = idHexOf(fns, session, obj);
-                const QString idText = idDisplayOf(fns, session, obj);
+                const QByteArray id = readByteAttr(fns, session, obj, CKA_ID);
+                const QString idHex = QString::fromLatin1(id.toHex());
+                const QString idText = displayId(id);
                 const QString label = labelOf(fns, session, obj);
                 CK_ULONG keyType = 0;
                 const QString keyTypeStr = readUlongAttr(fns, session, obj, CKA_KEY_TYPE, keyType)
@@ -245,21 +165,25 @@ QVariantList listTokenObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessio
     // Сертификаты — верхний уровень. Описание берём из разобранного тела X.509
     // (Common Name / Issuer / срок истечения), fallback — CKA_LABEL.
     QSet<QString> shownCertificates;
-    const QVector<CK_OBJECT_HANDLE> certs = findByClass(fns, session, CKO_CERTIFICATE);
+    QVector<CK_OBJECT_HANDLE> certs;
+    if (!findByClass(fns, session, CKO_CERTIFICATE, certs))
+        return QVariantList();
     for (int i = 0; i < certs.size(); ++i) {
         const CK_OBJECT_HANDLE obj = certs.at(i);
-        const QString idHex = idHexOf(fns, session, obj);
+        const QByteArray id = readByteAttr(fns, session, obj, CKA_ID);
+        const QString idHex = QString::fromLatin1(id.toHex());
         const QByteArray der = readByteAttr(fns, session, obj, CKA_VALUE);
 
         // Точные копии одного сертификата (тот же DER под тем же CKA_ID) — один
         // объект и одна строка; удаление уберёт все копии. docs/OBJECT_MODEL.md,
         // раздел 2.
-        const QString copyKey = idHex + QLatin1Char('|') + QString::fromLatin1(der.toBase64());
+        const QString derB64 = QString::fromLatin1(der.toBase64());
+        const QString copyKey = idHex + QLatin1Char('|') + derB64;
         if (shownCertificates.contains(copyKey))
             continue;
         shownCertificates.insert(copyKey);
 
-        const QString idText = idDisplayOf(fns, session, obj);
+        const QString idText = displayId(id);
         const QString label = labelOf(fns, session, obj);
         QString commonName, issuer, expiry;
         qint64 notAfterMs = 0;
@@ -292,7 +216,7 @@ QVariantList listTokenObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessio
         cert.insert(QStringLiteral("idHex"), idHex);
         cert.insert(QStringLiteral("idText"), idText);
         cert.insert(QStringLiteral("label"), label);
-        cert.insert(QStringLiteral("derB64"), QString::fromLatin1(der.toBase64())); // для экспорта
+        cert.insert(QStringLiteral("derB64"), derB64); // для экспорта
         // Отпечаток открытого ключа: по нему ключевой контейнер КриптоПро
         // связывается со своим сертификатом и не показывается отдельной строкой.
         cert.insert(QStringLiteral("publicKeyHex"), QString::fromLatin1(
@@ -366,39 +290,54 @@ QVariantList listTokenObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessio
     return out;
 }
 
-int destroyObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long session,
-                   const QByteArray &idBytes, const QByteArray &certificateDer, bool withKeys)
+QPair<bool, QString> destroyObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long session,
+                                    const QByteArray &idBytes, const QByteArray &certificateDer,
+                                    bool withKeys)
 {
-    if (!fns || !fns->C_DestroyObject || !fns->C_FindObjectsInit || !fns->C_GetAttributeValue
+    if (!fns || !fns->C_DestroyObject || !fns->C_GetAttributeValue
             || idBytes.isEmpty() || (certificateDer.isEmpty() && !withKeys))
-        return 0;
+        return qMakePair(false, QStringLiteral("Удаление недоступно"));
 
-    // Сначала собираем дескрипторы, потом удаляем: поиск и удаление не
-    // перемешиваются.
-    QVector<CK_OBJECT_HANDLE> targets;
-    const QVector<CK_OBJECT_HANDLE> certificates = findByCkaId(fns, session, idBytes, true);
-    if (!certificateDer.isEmpty()) {
-        for (int i = 0; i < certificates.size(); ++i) {
-            if (readByteAttr(fns, session, certificates.at(i), CKA_VALUE) == certificateDer)
-                targets.append(certificates.at(i));
+    // Сначала проверяем весь набор. Вычитание результатов двух независимых
+    // поисков могло принять пропущенный сертификат за ключ.
+    CK_ATTRIBUTE filter = {CKA_ID, const_cast<char *>(idBytes.constData()),
+                           static_cast<CK_ULONG>(idBytes.size())};
+    QVector<CK_OBJECT_HANDLE> objects;
+    if (!findObjects(fns, session, &filter, 1, objects))
+        return qMakePair(false, QStringLiteral("Не удалось завершить поиск. Ничего не удалено"));
+
+    QVector<CK_OBJECT_HANDLE> certificates, others;
+    for (CK_OBJECT_HANDLE object : objects) {
+        CK_OBJECT_CLASS cls = 0;
+        if (!readUlongAttr(fns, session, object, CKA_CLASS, cls))
+            return qMakePair(false, QStringLiteral("Не удалось определить тип объекта. Ничего не удалено"));
+        if (cls != CKO_CERTIFICATE) {
+            if (withKeys)
+                others.append(object);
+        } else if (!certificateDer.isEmpty()) {
+            const QByteArray der = readByteAttr(fns, session, object, CKA_VALUE);
+            if (der.isEmpty())
+                return qMakePair(false, QStringLiteral("Не удалось прочитать сертификат. Ничего не удалено"));
+            if (der == certificateDer)
+                certificates.append(object);
         }
     }
-    // Ключи — все объекты этого CKA_ID, кроме сертификатов: что ещё может лежать
-    // под тем же CKA_ID, не измерено, поэтому набор не сужается по догадке.
-    if (withKeys) {
-        const QVector<CK_OBJECT_HANDLE> all = findByCkaId(fns, session, idBytes, false);
-        for (int i = 0; i < all.size(); ++i) {
-            if (!certificates.contains(all.at(i)))
-                targets.append(all.at(i));
-        }
-    }
+    if (!certificateDer.isEmpty() && certificates.isEmpty())
+        return qMakePair(false, QStringLiteral("Выбранный сертификат не найден. Ничего не удалено"));
 
+    // Если сертификат удалить нельзя, ключи должны остаться на месте.
+    const QVector<CK_OBJECT_HANDLE> targets = certificates + others;
+    if (targets.isEmpty())
+        return qMakePair(false, QStringLiteral("Объекты не найдены"));
     int destroyed = 0;
-    for (int i = 0; i < targets.size(); ++i) {
-        if (fns->C_DestroyObject(session, targets.at(i)) == CKR_OK)
-            ++destroyed;
+    for (CK_OBJECT_HANDLE object : targets) {
+        const CK_RV rv = fns->C_DestroyObject(session, object);
+        if (rv != CKR_OK)
+            return qMakePair(false, QStringLiteral("Удаление прервано. Удалено %1 из %2. %3")
+                             .arg(destroyed).arg(targets.size()).arg(rvMessage(rv)));
+        ++destroyed;
     }
-    return destroyed;
+    return qMakePair(true, QStringLiteral("Удалено объектов: %1").arg(destroyed));
 }
 
 } // namespace pkcs11

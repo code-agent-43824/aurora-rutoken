@@ -2,6 +2,7 @@
 #define PKCS11_OBJECTS_H
 
 #include <QtCore/QByteArray>
+#include <QtCore/QPair>
 #include <QtCore/QVariantList>
 
 struct CK_FUNCTION_LIST_PREFIX;
@@ -25,9 +26,10 @@ QVariantList listTokenObjects(CK_FUNCTION_LIST_PREFIX *functions, unsigned long 
 //    (все копии выбранного сертификата); другие сертификаты пары остаются;
 //  - withKeys — также все объекты этого CKA_ID, кроме сертификатов (ключи).
 // Пустой id или пустой запрос игнорируются (защита от массового удаления).
-// Требует R/W-сессии; ключи — и входа. Возвращает число удалённых объектов.
-int destroyObjects(CK_FUNCTION_LIST_PREFIX *functions, unsigned long session,
-                   const QByteArray &idBytes, const QByteArray &certificateDer, bool withKeys);
+// Требует R/W-сессии; ключи — и входа. Успех только при полном удалении.
+QPair<bool, QString> destroyObjects(CK_FUNCTION_LIST_PREFIX *functions, unsigned long session,
+                                    const QByteArray &idBytes, const QByteArray &certificateDer,
+                                    bool withKeys);
 
 } // namespace pkcs11
 
