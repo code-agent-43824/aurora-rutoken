@@ -38,7 +38,6 @@ Page {
     // Для operation="cpcontainer": считыватель, имя нового контейнера и тип
     // провайдера. Считыватель КриптоПро называется так же, как слот PKCS#11
     // (`ifd-nfcd-handler 00 00`), поэтому имя берётся у того же устройства.
-    property string cpReaderName: ""
     // Уникальное имя носителя выбранного режима: считыватель у всех режимов
     // общий, различает их только оно. Пусто — режим выберет провайдер.
     property string cpContainerName: ""
@@ -104,15 +103,6 @@ Page {
                                        : tokenSession.result
     }
 
-    function findNfcToken() {
-        var ts = tokenWatcher.tokens
-        for (var i = 0; i < ts.length; ++i) {
-            if (ts[i].connection === "NFC")
-                return ts[i]
-        }
-        return null
-    }
-
     function tryRun() {
         if (page.step !== 3 || page.started || tokenSession.busy)
             return
@@ -122,14 +112,14 @@ Page {
         if (page.isCryptoProWrite()
                 && (cryptoProSession.busy || cryptoProSession.createBusy))
             return
-        var tok = page.findNfcToken()
-        if (!tok)
+        var tok = tokenSession.selectNfc(page.operation === "connect" && !page.returnToCaller)
+        if (!tok.serial)
             return
         page.started = true
         page.lastToken = tok
         if (page.operation === "cpcontainer")
             cryptoProSession.createContainer(
-                        page.cpReaderName.length > 0 ? page.cpReaderName : tok.slotName,
+                        tok.slotName,
                         page.cpContainerName, page.cpProviderType, page.pin)
         else if (page.operation === "cpcsr")
             cryptoProSession.createCertificateRequest(page.cpContainer,
@@ -371,7 +361,7 @@ Page {
                     horizontalAlignment: Text.AlignHCenter
                     text: page.started
                           ? qsTr("Keep holding the device — the operation is running.")
-                          : qsTr("Hold the device to the back cover and keep it there.")
+                          : (tokenSession.nfcWarning || qsTr("Hold the device to the back cover and keep it there."))
                     color: Theme.highlightColor
                     font.pixelSize: Theme.fontSizeLarge
                 }
@@ -433,7 +423,8 @@ Page {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: qsTr("Done")
                     onClicked: {
-                        if ((tokenSession.outcome === 1 || page.noPin) && page.operation === "connect") {
+                        if (page.operation === "connect" && (tokenSession.outcome === 1
+                                || (page.noPin && tokenSession.outcome === 0))) {
                             // Логически подключаем NFC-токен (снимок объектов) и
                             // открываем ЕГО СВОЙСТВА (как у USB). Сертификаты уже
                             // считаны при подключении (по PIN-коду — с ключами,

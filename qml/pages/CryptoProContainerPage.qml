@@ -88,7 +88,6 @@ Page {
             // создание). PIN-код спрашивает мастер, поэтому здесь его не просим.
             var wiz = pageStack.push(Qt.resolvedUrl("NfcConnectPage.qml"), {
                 operation: "cpcontainer",
-                cpReaderName: page.readerName,
                 cpContainerName: name,
                 cpProviderType: page.providerType
             })

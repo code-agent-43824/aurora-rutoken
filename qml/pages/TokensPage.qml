@@ -79,7 +79,8 @@ Page {
                     height: cardColumn.height + Theme.paddingMedium
 
                     onClicked: {
-                        tokenSession.clear()
+                        if (tokenSession.busy || cryptoProSession.createBusy)
+                            return
                         pageStack.push(Qt.resolvedUrl("TokenPage.qml"), {
                             slotId: modelData.slotId,
                             tokenLabel: modelData.label,
@@ -200,6 +201,8 @@ Page {
                 // берём из снимка nfcToken; PIN-операции по NFC потребуют ещё одного
                 // поднесения (собранные данные → короткая сессия).
                 onClicked: {
+                    if (tokenSession.busy || cryptoProSession.createBusy)
+                        return
                     var t = tokenSession.nfcToken
                     pageStack.push(Qt.resolvedUrl("TokenPage.qml"), {
                         connection: "NFC",
@@ -278,6 +281,8 @@ Page {
                 width: content.width
                 height: nfcCard.height + Theme.paddingMedium
                 onClicked: {
+                    if (tokenSession.busy || cryptoProSession.createBusy)
+                        return
                     tokenSession.clear()
                     pageStack.push(Qt.resolvedUrl("NfcConnectPage.qml"), { operation: "connect" })
                 }

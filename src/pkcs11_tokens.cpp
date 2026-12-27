@@ -28,6 +28,14 @@ QString versionText(const CK_VERSION &v)
 
 namespace pkcs11 {
 
+bool matchesSerial(CK_FUNCTION_LIST_PREFIX *functions, unsigned long slotId, const QString &expected)
+{
+    CK_TOKEN_INFO info = {};
+    return !expected.isEmpty() && functions && functions->C_GetTokenInfo
+            && functions->C_GetTokenInfo(slotId, &info) == CKR_OK
+            && fixedText(info.serialNumber, sizeof(info.serialNumber)) == expected;
+}
+
 QString connectionType(const QString &slotName)
 {
     // Реальные имена PC/SC-ридеров на ОС Аврора (подтверждено на устройстве

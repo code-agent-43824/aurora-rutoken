@@ -428,7 +428,7 @@ Page {
     }
 
     // Сертификаты видны без входа — читаем сразу при открытии (USB). NFC — снимок.
-    Component.onCompleted: if (page.connection !== "NFC") tokenSession.preview(page.slotId)
+    Component.onCompleted: if (page.connection !== "NFC") tokenSession.openUsb(page.slotId, page.serial)
 
     RemorsePopup { id: remorse }
 

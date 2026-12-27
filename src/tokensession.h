@@ -38,6 +38,7 @@ class TokenSession : public QObject
                READ nfcCryptoProCertificates NOTIFY changed)
     Q_PROPERTY(QVariantList nfcCryptoProContainers
                READ nfcCryptoProContainers NOTIFY changed)
+    Q_PROPERTY(QString nfcWarning READ nfcWarning NOTIFY nfcWarningChanged)
     Q_PROPERTY(bool nfcConnected READ nfcConnected NOTIFY changed)
     Q_PROPERTY(bool nfcAuthenticated READ nfcAuthenticated NOTIFY changed)
     // Серийники USB-токенов, логически отключённых (скрыты из списка).
@@ -45,6 +46,11 @@ class TokenSession : public QObject
 
 public:
     explicit TokenSession(QObject *parent = nullptr);
+
+    TokenSession(QObject *parent, QFunctionPointer getFunctionList);
+    Q_INVOKABLE void openUsb(qulonglong slotId, const QString &serial);
+    Q_INVOKABLE QVariantMap selectNfc(bool initial);
+    QString nfcWarning() const { return m_nfcWarning; }
 
     bool busy() const { return m_busy; }
     int outcome() const { return m_outcome; }
@@ -171,6 +177,7 @@ public:
 
 signals:
     void changed();
+    void nfcWarningChanged();
     void finished(int outcome, const QString &message, const QVariantList &objects,
                   bool refreshed = false); // из рабочего потока
     void csrFinished(int outcome, const QString &message, const QString &pem);        // из рабочего потока
@@ -181,6 +188,17 @@ private:
                     bool refreshed);
     void onCsrFinished(int outcome, const QString &message, const QString &pem);
 
+    void forgetLogin();
+    bool usbPresent(qulonglong slot, const QString &serial) const;
+    QString expectedSerial(qulonglong slot) const;
+
+    QVariantList m_tokens;
+    QString m_targetSerial;
+    qulonglong m_targetSlot = 0;
+    bool m_targetNfc = false;
+    QString m_nfcWarning;
+    QString m_cachedSerial;
+    QVariantList m_usbObjects;
     QLibrary m_library;
     QFunctionPointer m_getFunctionList = nullptr;
     // Vendor-расширения Рутокена (dlsym напрямую): честный остаток попыток PIN и

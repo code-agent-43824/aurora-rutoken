@@ -1,5 +1,6 @@
 #include "pkcs11_objects.h"
 #include "pkcs11_query.h"
+#include "tokensession.h"
 
 #include <QtTest/QtTest>
 #include <cstring>
@@ -12,11 +13,32 @@ using Handles = QVector<CK_OBJECT_HANDLE>;
 enum Failure { None, Init, Fetch, Final, Class, Value, RemoveCert, RemoveKey };
 Failure failAt;
 Handles pending, removed;
-int idCalls, finalCalls;
+int idCalls, finalCalls, loginCalls;
+QByteArray deviceSerial;
+
+QVariantMap device(int slot, const QString &serial, const QString &connection)
+{
+    return {{"slotId", slot}, {"serial", serial}, {"connection", connection}};
+}
 
 CK_FUNCTION_LIST_PREFIX fakeApi()
 {
     CK_FUNCTION_LIST_PREFIX api = {};
+    api.C_Initialize = api.C_Finalize = [](void *) { return CKR_OK; };
+    api.C_OpenSession = [](CK_SLOT_ID slot, CK_FLAGS, void *, void *, CK_SESSION_HANDLE *s) {
+        *s = slot;
+        return CKR_OK;
+    };
+    api.C_CloseSession = api.C_Logout = [](CK_SESSION_HANDLE) { return CKR_OK; };
+    api.C_Login = [](CK_SESSION_HANDLE, CK_USER_TYPE, CK_UTF8CHAR *, CK_ULONG) {
+        ++loginCalls;
+        return CKR_OK;
+    };
+    api.C_GetTokenInfo = [](CK_SLOT_ID, CK_TOKEN_INFO *info) {
+        std::memset(info->serialNumber, ' ', sizeof(info->serialNumber));
+        std::memcpy(info->serialNumber, deviceSerial.constData(), deviceSerial.size());
+        return CKR_OK;
+    };
     api.C_FindObjectsInit = [](CK_SESSION_HANDLE, CK_ATTRIBUTE *attrs, CK_ULONG n) -> CK_RV {
         if (failAt == Init)
             return 5;
@@ -85,6 +107,12 @@ CK_FUNCTION_LIST_PREFIX fakeApi()
 
 CK_FUNCTION_LIST_PREFIX api = fakeApi();
 
+CK_RV listFunctions(CK_FUNCTION_LIST_PREFIX **out)
+{
+    *out = &api;
+    return CKR_OK;
+}
+
 } // namespace
 
 class Regressions : public QObject
@@ -95,8 +123,61 @@ private slots:
     void init()
     {
         removed.clear();
-        idCalls = finalCalls = 0;
+        deviceSerial = "A";
+        loginCalls = idCalls = finalCalls = 0;
         failAt = None;
+    }
+
+    void usbLoginFollowsDevice()
+    {
+        TokenSession session(nullptr, reinterpret_cast<QFunctionPointer>(listFunctions));
+        const auto a = device(1, "A", "USB");
+        const auto b = device(2, "B", "USB");
+        session.syncWithTokens({a, b});
+        session.openUsb(1, "A");
+        QTRY_VERIFY(!session.busy());
+        session.login(1, "test");
+        QTRY_VERIFY(!session.busy());
+        QVERIFY(session.loggedIn());
+        session.clear();
+        session.openUsb(1, "A");
+        QVERIFY(!session.busy());
+        QCOMPARE(session.objects().size(), 2);
+        QVERIFY(session.objects().first().toMap().value("hasKey").toBool());
+        QCOMPARE(loginCalls, 1);
+        deviceSerial = "B";
+        session.openUsb(2, "B");
+        QTRY_VERIFY(!session.busy());
+        QVERIFY(!session.loggedIn());
+        session.login(2, "test");
+        session.syncWithTokens({a});
+        QTRY_VERIFY(!session.busy());
+        QVERIFY(!session.loggedIn());
+        QVERIFY(session.objects().isEmpty());
+    }
+
+    void rejectReplacedNfc()
+    {
+        TokenSession session(nullptr, reinterpret_cast<QFunctionPointer>(listFunctions));
+        const auto a = device(1, "A", "NFC");
+        session.syncWithTokens({a});
+        QCOMPARE(session.selectNfc(true), a);
+        session.commitNfc(a, false);
+        session.syncWithTokens({device(1, "B", "NFC")});
+        QVERIFY(session.selectNfc(false).isEmpty());
+        QVERIFY(!session.nfcWarning().isEmpty());
+        session.syncWithTokens({device(1, "", "NFC")});
+        QVERIFY(session.selectNfc(false).isEmpty());
+        const auto moved = device(9, "A", "NFC");
+        session.syncWithTokens({device(1, "B", "NFC"), moved});
+        QCOMPARE(session.selectNfc(false), moved);
+        // Карта сменена между снимком и открытием сессии.
+        deviceSerial = "B";
+        session.deleteObjects(9, "test", "78", "QQ==", true);
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(session.outcome(), -1);
+        QCOMPARE(loginCalls, 0);
+        QVERIFY(removed.isEmpty());
     }
 
     void selectObjects()

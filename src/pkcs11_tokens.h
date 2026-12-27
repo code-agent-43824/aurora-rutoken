@@ -15,6 +15,9 @@ namespace pkcs11 {
 // Модуль должен быть инициализирован (C_Initialize) вызывающей стороной.
 QVariantList listConnectedTokens(CK_FUNCTION_LIST_PREFIX *functions);
 
+// Повторная сверка после открытия сессии, до передачи PIN.
+bool matchesSerial(CK_FUNCTION_LIST_PREFIX *functions, unsigned long slotId, const QString &expected);
+
 // Эвристика типа подключения по имени PC/SC-слота (ридера).
 QString connectionType(const QString &slotName);
 

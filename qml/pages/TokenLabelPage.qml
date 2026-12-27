@@ -69,19 +69,11 @@ Page {
     }
 
     // NFC: выполнить смену метки на появившемся слоте (один раз, одна сессия).
-    function findNfcToken() {
-        var ts = tokenWatcher.tokens
-        for (var i = 0; i < ts.length; ++i) {
-            if (ts[i].connection === "NFC")
-                return ts[i]
-        }
-        return null
-    }
     function tryNfc() {
         if (page.connection !== "NFC" || !page.attempted || page.nfcStarted || tokenSession.busy)
             return
-        var tok = page.findNfcToken()
-        if (!tok)
+        var tok = tokenSession.selectNfc(false)
+        if (!tok.serial)
             return
         page.nfcStarted = true
         tokenSession.changeTokenLabel(tok.slotId, page.userPin, labelField.text)
@@ -170,7 +162,7 @@ Page {
                 horizontalAlignment: Text.AlignHCenter
                 text: page.nfcStarted
                       ? qsTr("Keep holding the device — the operation is running.")
-                      : qsTr("Hold the device to the back cover and keep it there.")
+                      : (tokenSession.nfcWarning || qsTr("Hold the device to the back cover and keep it there."))
                 color: Theme.highlightColor
                 font.pixelSize: Theme.fontSizeLarge
             }
