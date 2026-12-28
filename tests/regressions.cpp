@@ -22,6 +22,7 @@ enum Failure { None, Init, Fetch, Final, Class, Value, RemoveCert, RemoveKey, Em
 Failure failAt;
 Handles pending, removed;
 int idCalls, finalCalls, loginCalls, sessionEnds;
+CK_RV loginResult;
 QByteArray deviceSerial;
 
 QVariantMap device(int slot, const QString &serial, const QString &connection)
@@ -41,7 +42,7 @@ CK_FUNCTION_LIST_PREFIX fakeApi()
     api.C_CloseSession = api.C_Logout = [](CK_SESSION_HANDLE) { return CKR_OK; };
     api.C_Login = [](CK_SESSION_HANDLE, CK_USER_TYPE, CK_UTF8CHAR *, CK_ULONG) {
         ++loginCalls;
-        return CKR_OK;
+        return loginResult;
     };
     api.C_GetTokenInfo = [](CK_SLOT_ID, CK_TOKEN_INFO *info) {
         std::memset(info->serialNumber, ' ', sizeof(info->serialNumber));
@@ -124,6 +125,14 @@ CK_RV listFunctions(CK_FUNCTION_LIST_PREFIX **out)
     return CKR_OK;
 }
 
+CK_RV signCmsStub(CK_SESSION_HANDLE, CK_BYTE *, CK_ULONG, CK_OBJECT_HANDLE, CK_BYTE **,
+                  CK_ULONG *, CK_OBJECT_HANDLE, CK_OBJECT_HANDLE *, CK_ULONG, CK_ULONG)
+{
+    return CKR_FUNCTION_NOT_SUPPORTED;
+}
+
+CK_RV freeBufferStub(CK_BYTE *) { return CKR_OK; }
+
 } // namespace
 
 class Regressions : public QObject
@@ -136,6 +145,7 @@ private slots:
         removed.clear();
         deviceSerial = "A";
         sessionEnds = loginCalls = idCalls = finalCalls = 0;
+        loginResult = CKR_OK;
         failAt = None;
     }
 
@@ -166,6 +176,66 @@ private slots:
         QVERIFY(!session.loggedIn());
         QVERIFY(session.objects().isEmpty());
         QVERIFY(!session.objectsAvailable());
+    }
+
+    void refusedCachedLogin_data()
+    {
+        QTest::addColumn<bool>("cms");
+        QTest::addColumn<CK_RV>("refusal");
+        QTest::newRow("csr-incorrect") << false << CKR_PIN_INCORRECT;
+        QTest::newRow("csr-locked") << false << CKR_PIN_LOCKED;
+        QTest::newRow("cms-incorrect") << true << CKR_PIN_INCORRECT;
+        QTest::newRow("cms-locked") << true << CKR_PIN_LOCKED;
+    }
+
+    void refusedCachedLogin()
+    {
+        QFETCH(bool, cms);
+        QFETCH(CK_RV, refusal);
+        TokenSession session(nullptr, reinterpret_cast<QFunctionPointer>(listFunctions),
+                             reinterpret_cast<QFunctionPointer>(signCmsStub),
+                             reinterpret_cast<QFunctionPointer>(freeBufferStub));
+        session.syncWithTokens({device(1, "A", "USB")});
+        session.openUsb(1, "A");
+        QTRY_VERIFY(!session.busy());
+        session.login(1, "test");
+        QTRY_VERIFY(!session.busy());
+        QVERIFY(session.loggedIn());
+        const auto objects = session.objects();
+        QCOMPARE(objects.size(), 2);
+
+        const auto request = [&]() {
+            if (cms)
+                session.signCmsCached(1, "78", "QQ==", "", true, "", "");
+            else
+                session.createCsrCached(1, "78", "Тест", "", "", "RU", "", "", "");
+        };
+        // Вход успешен, но для CMS нет файла, для CSR нет функций подписи.
+        request();
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(loginCalls, 2);
+        QCOMPARE(session.outcome(), -1);
+        QVERIFY(session.loggedIn());
+        QVERIFY(session.objectsAvailable());
+        QCOMPARE(session.objects(), objects);
+
+        loginResult = refusal;
+        request();
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(loginCalls, 3);
+        QCOMPARE(session.outcome(), -1);
+        QVERIFY(session.result().contains("PIN"));
+        QVERIFY(!session.loggedIn());
+        QVERIFY(!session.objectsAvailable());
+        QVERIFY(session.objects().isEmpty());
+        request();
+        QVERIFY(!session.busy());
+        QCOMPARE(loginCalls, 3);
+        loginResult = CKR_OK;
+        session.login(1, "new");
+        QTRY_VERIFY(!session.busy());
+        QVERIFY(session.loggedIn());
+        QCOMPARE(loginCalls, 4);
     }
 
     void failedSearchAndEmptyDevice()

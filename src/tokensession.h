@@ -17,8 +17,8 @@
 //
 // Запоминание PIN (для USB): после успешного login() PIN хранится в оперативной
 // памяти (m_cachedPin) и переиспользуется генерацией/импортом без повторного
-// ввода — до logout(), отключения слота (syncWithTokens) или закрытия приложения.
-// PIN не логируется и обнуляется в памяти при сбросе кэша.
+// ввода. При отказе в повторном входе сбрасываем PIN и список объектов USB.
+// PIN не логируется. При сбросе кэша очищаем его буфер.
 class TokenSession : public QObject
 {
     Q_OBJECT
@@ -50,7 +50,8 @@ public:
     explicit TokenSession(QObject *parent = nullptr);
     ~TokenSession() override;
 
-    TokenSession(QObject *parent, QFunctionPointer getFunctionList);
+    TokenSession(QObject *parent, QFunctionPointer getFunctionList,
+                 QFunctionPointer exPkcs7Sign = nullptr, QFunctionPointer exFreeBuffer = nullptr);
     Q_INVOKABLE void openUsb(qulonglong slotId, const QString &serial);
     Q_INVOKABLE bool usbReaderSelected(const QString &reader) const;
     Q_INVOKABLE void refreshUsbObjects();

@@ -119,6 +119,7 @@ struct WriteOutcome {
     int outcome = -1;
     QString message;
     QVariantList objects;
+    bool authenticated = false;
     bool refreshed = false;
 };
 
@@ -174,8 +175,8 @@ WriteOutcome runTokenWrite(QFunctionPointer getFunctionList, qulonglong slotId,
                       reinterpret_cast<CK_UTF8CHAR *>(pinBytes.data()),
                       static_cast<CK_ULONG>(pinBytes.size()));
     pinBytes.fill('\0');
-    const bool loggedIn = (rv == CKR_OK || rv == CKR_USER_ALREADY_LOGGED_IN);
-    if (!loggedIn) {
+    wo.authenticated = (rv == CKR_OK || rv == CKR_USER_ALREADY_LOGGED_IN);
+    if (!wo.authenticated) {
         wo.message = loginErrorMessage(fns, static_cast<CK_SLOT_ID>(slotId), rv,
                                        reinterpret_cast<ExGetTokenInfoExtendedFn>(exGetTokenInfoExtended));
         fns->C_CloseSession(session);
@@ -255,8 +256,10 @@ QPair<int, QString> runSessionOp(QFunctionPointer getFunctionList, qulonglong sl
 }
 } // namespace
 
-TokenSession::TokenSession(QObject *parent, QFunctionPointer getFunctionList)
-    : QObject(parent), m_getFunctionList(getFunctionList)
+TokenSession::TokenSession(QObject *parent, QFunctionPointer getFunctionList,
+                           QFunctionPointer exPkcs7Sign, QFunctionPointer exFreeBuffer)
+    : QObject(parent), m_getFunctionList(getFunctionList),
+      m_exPkcs7Sign(exPkcs7Sign), m_exFreeBuffer(exFreeBuffer)
 {
     connect(this, &TokenSession::finished, this, &TokenSession::onFinished, Qt::QueuedConnection);
     connect(this, &TokenSession::csrFinished, this, &TokenSession::onCsrFinished, Qt::QueuedConnection);
@@ -991,7 +994,11 @@ void TokenSession::createCsr(qulonglong slotId, const QString &pin, const QStrin
                 return qMakePair(r.ok, r.message);
             });
         pinBytes.fill('\0');
-        emit csrFinished(wo.outcome, wo.message, pem);
+        // До подтверждения входа нельзя сохранять прежний доступ к ключам.
+        if (!wo.authenticated)
+            emit finished(wo.outcome, wo.message, QVariantList(), false);
+        else
+            emit csrFinished(wo.outcome, wo.message, pem);
     });
 }
 
@@ -1064,7 +1071,8 @@ void TokenSession::signCms(qulonglong slotId, const QString &pin,
                 return qMakePair(cms.ok, cms.message);
             });
         pinBytes.fill('\0');
-        emit finished(wo.outcome, wo.message, keepObjects);
+        emit finished(wo.outcome, wo.message, wo.authenticated ? keepObjects : QVariantList(),
+                      wo.authenticated);
     });
 }
 
@@ -1223,8 +1231,7 @@ void TokenSession::onFinished(int outcome, const QString &message, const QVarian
 
 void TokenSession::onCsrFinished(int outcome, const QString &message, const QString &pem)
 {
-    // CSR не меняет объекты токена и не трогает запомненный вход — только результат
-    // и PEM. (Собственный завершатель, чтобы не смешивать с onFinished/finished.)
+    // Проверка полей и сам CSR не меняют объекты. Сбой входа обрабатывает onFinished.
     m_busy = false;
     m_outcome = outcome;
     m_result = message;
