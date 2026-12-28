@@ -39,8 +39,7 @@ jobs:
           make -j2
           ./regressions
 
-  # Гарантирует существование релиза ci-latest ДО параллельной заливки из
-  # matrix-сборки, чтобы обе архитектуры не пытались создать релиз одновременно.
+  # При первом запуске создаём пустой ci-latest до сборки пакетов.
   prepare-release:
     name: Ensure ci-latest release exists
     runs-on: ubuntu-latest
@@ -125,6 +124,10 @@ jobs:
     name: Publish verified four-RPM set
     if: github.ref == 'refs/heads/main'
     needs: [build-rpm]
+    # Загрузка и откат разных запусков не должны пересекаться.
+    concurrency:
+      group: ci-latest-publication
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -138,6 +141,9 @@ jobs:
           pattern: rutokentestapp-*-rpms
           path: release-rpms
           merge-multiple: true
+
+      - name: Test publication order offline with both RPM pairs
+        run: bash tests/publication.sh release-rpms
 
       - name: Publish complete set with rollback
         env:

@@ -46,6 +46,17 @@ done
 echo "Verified local publication set:"
 sha256sum "${expected_sorted[@]/#/$RPM_DIR/}"
 
+if [[ "$RELEASE_TAG" == ci-latest && -n "${GITHUB_SHA:-}" ]]; then
+    # The publication lock serializes jobs, but they can finish building out of order.
+    # A docs-only push can skip CI without invalidating the pending RPM set.
+    git fetch --quiet --no-tags origin main
+    changes=$(git diff --name-only "$GITHUB_SHA" FETCH_HEAD -- . ':(exclude)*.md')
+    if [[ -n "$changes" ]]; then
+        echo "Skipping obsolete build $GITHUB_SHA. The sources on main have changed."
+        exit 0
+    fi
+fi
+
 if [[ "${PUBLISH_DRY_RUN:-0}" == "1" ]]; then
     echo "Dry run: local four-RPM set is valid"
     exit 0
