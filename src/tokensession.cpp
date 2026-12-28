@@ -111,6 +111,9 @@ QString openSelectedSession(CK_FUNCTION_LIST_PREFIX *fns, CK_SLOT_ID slotId,
     return QString();
 }
 
+const QString kListReadFailed = QStringLiteral(
+    "Не удалось прочитать список объектов. Подключите устройство заново");
+
 // Результат операции записи на токен для доставки в UI-поток.
 struct WriteOutcome {
     int outcome = -1;
@@ -187,8 +190,9 @@ WriteOutcome runTokenWrite(QFunctionPointer getFunctionList, qulonglong slotId,
 
     // Перечитываем объекты в той же залогиненной сессии — результат сразу виден.
     if (refreshObjects) {
-        wo.objects = pkcs11::listTokenObjects(fns, session, /*loggedIn*/ true);
-        wo.refreshed = true;
+        wo.refreshed = pkcs11::listTokenObjects(fns, session, /*loggedIn*/ true, wo.objects);
+        if (!wo.refreshed)
+            wo.message += QStringLiteral("\n") + kListReadFailed;
     }
 
     fns->C_Logout(session);
@@ -309,6 +313,7 @@ void TokenSession::openUsb(qulonglong slotId, const QString &serial)
     if (m_loggedIn && m_cachedSlot == slotId && m_cachedSerial == serial
             && usbPresent(slotId, serial)) {
         m_objects = m_usbObjects;
+        m_objectsAvailable = true;
         m_result.clear();
         m_outcome = 0;
         emit changed();
@@ -378,6 +383,7 @@ void TokenSession::clear()
     m_outcome = 0;
     m_result.clear();
     m_objects.clear();
+    m_objectsAvailable = false;
     emit changed();
 }
 
@@ -458,7 +464,7 @@ void TokenSession::deleteObjects(qulonglong slotId, const QString &pin,
 {
     if (m_busy)
         return;
-    m_writeRefreshed = false;
+    m_objectsAvailable = false;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
     if (!m_getFunctionList) {
         m_outcome = -1;
@@ -573,13 +579,16 @@ void TokenSession::deleteCertPublic(qulonglong slotId, const QString &idHex,
 
         const auto result = pkcs11::destroyObjects(fns, session, idBytes, certificateDer, /*withKeys*/ false);
         // Без входа читаем только публичные объекты.
-        const QVariantList objs = pkcs11::listTokenObjects(fns, session, /*loggedIn*/ false);
+        QVariantList objs;
+        const bool refreshed = pkcs11::listTokenObjects(fns, session, /*loggedIn*/ false, objs);
 
         fns->C_CloseSession(session);
         if (owns)
             fns->C_Finalize(nullptr);
 
-        emit finished(result.first ? 1 : -1, result.second, objs);
+        const QString message = refreshed ? result.second
+                                          : result.second + QStringLiteral("\n") + kListReadFailed;
+        emit finished(result.first ? 1 : -1, message, objs, refreshed);
     });
 }
 
@@ -589,8 +598,10 @@ void TokenSession::syncWithTokens(const QVariantList &tokens)
     // Удаление устройства нельзя пропустить даже во время операции.
     if (m_loggedIn && !usbPresent(m_cachedSlot, m_cachedSerial)) {
         forgetLogin();
-        if (!m_targetNfc)
+        if (!m_targetNfc) {
             m_objects.clear();
+            m_objectsAvailable = false;
+        }
         emit changed();
     }
 
@@ -622,7 +633,7 @@ void TokenSession::commitNfc(const QVariantMap &token, bool authenticated)
 
 void TokenSession::updateNfcObjects()
 {
-    if (!m_writeRefreshed || m_nfcToken.isEmpty())
+    if (!m_objectsAvailable || m_nfcToken.isEmpty())
         return;
     m_nfcObjects = m_objects;
     // Все изменяющие NFC-операции, после которых вызывается этот метод,
@@ -856,7 +867,7 @@ void TokenSession::generateKeyPair(qulonglong slotId, const QString &pin,
 {
     if (m_busy)
         return;
-    m_writeRefreshed = false;
+    m_objectsAvailable = false;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
     if (!m_getFunctionList) {
         m_outcome = -1;
@@ -894,7 +905,7 @@ void TokenSession::importCertificate(qulonglong slotId, const QString &pin,
 {
     if (m_busy)
         return;
-    m_writeRefreshed = false;
+    m_objectsAvailable = false;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
     if (!m_getFunctionList) {
         m_outcome = -1;
@@ -941,7 +952,6 @@ void TokenSession::createCsr(qulonglong slotId, const QString &pin, const QStrin
 {
     if (m_busy)
         return;
-    m_writeRefreshed = false;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
     m_lastCsr.clear();
     const QString error = csrFieldError(country, email);
@@ -1079,12 +1089,7 @@ void TokenSession::run(qulonglong slotId, const QString &pin, bool doLogin)
     if (m_busy)
         return;
     if (!m_getFunctionList) {
-        m_pendingIsLogin = false; // вход не состоится — не кэшировать
-        if (doLogin) {
-            m_outcome = -1;
-            m_result = kLibraryMissing;
-            emit changed();
-        }
+        onFinished(-1, kLibraryMissing, QVariantList(), false);
         return;
     }
 
@@ -1116,9 +1121,8 @@ void TokenSession::run(qulonglong slotId, const QString &pin, bool doLogin)
         const bool haveLogin = fns && fns->C_Login && fns->C_Logout;
         if (!haveBasics || (doLogin && !haveLogin)) {
             pinBytes.fill('\0');
-            emit finished(doLogin ? -1 : 0,
-                          doLogin ? QStringLiteral("Библиотека не предоставляет функции сессии") : QString(),
-                          QVariantList());
+            emit finished(-1, QStringLiteral("Библиотека не предоставляет функции сессии"),
+                          QVariantList(), false);
             return;
         }
 
@@ -1126,9 +1130,8 @@ void TokenSession::run(qulonglong slotId, const QString &pin, bool doLogin)
         const bool owns = (initRv == CKR_OK);
         if (!owns && initRv != CKR_CRYPTOKI_ALREADY_INITIALIZED) {
             pinBytes.fill('\0');
-            emit finished(doLogin ? -1 : 0,
-                          doLogin ? QStringLiteral("C_Initialize: ") + pkcs11::rvMessage(initRv) : QString(),
-                          QVariantList());
+            emit finished(-1, QStringLiteral("C_Initialize: ") + pkcs11::rvMessage(initRv),
+                          QVariantList(), false);
             return;
         }
 
@@ -1139,8 +1142,7 @@ void TokenSession::run(qulonglong slotId, const QString &pin, bool doLogin)
             if (owns)
                 fns->C_Finalize(nullptr);
             pinBytes.fill('\0');
-            emit finished(-1, openError,
-                          QVariantList());
+            emit finished(-1, openError, QVariantList(), false);
             return;
         }
 
@@ -1160,8 +1162,10 @@ void TokenSession::run(qulonglong slotId, const QString &pin, bool doLogin)
         }
 
         // Сертификаты видны без входа; ключи — только в залогиненной сессии.
-        if (!doLogin || loggedIn)
-            objects = pkcs11::listTokenObjects(fns, session, loggedIn);
+        if ((!doLogin || loggedIn) && !pkcs11::listTokenObjects(fns, session, loggedIn, objects)) {
+            outcome = -1;
+            message = kListReadFailed;
+        }
 
         if (loggedIn)
             fns->C_Logout(session);
@@ -1170,14 +1174,14 @@ void TokenSession::run(qulonglong slotId, const QString &pin, bool doLogin)
             fns->C_Finalize(nullptr);
 
         pinBytes.fill('\0');
-        emit finished(outcome, message, objects);
+        emit finished(outcome, message, objects, outcome >= 0);
     });
 }
 
 void TokenSession::onFinished(int outcome, const QString &message, const QVariantList &objects,
-                              bool refreshed)
+                              bool objectsAvailable)
 {
-    m_writeRefreshed = refreshed;
+    m_objectsAvailable = objectsAvailable;
     m_busy = false;
     m_outcome = outcome;
     m_result = message;
@@ -1205,8 +1209,11 @@ void TokenSession::onFinished(int outcome, const QString &message, const QVarian
             forgetLogin();
     }
     if (!m_targetNfc) {
-        if (!usbPresent(m_targetSlot, m_targetSerial))
+        if (!m_objectsAvailable || !usbPresent(m_targetSlot, m_targetSerial)) {
+            m_objectsAvailable = false;
+            forgetLogin();
             m_objects.clear();
+        }
         if (m_loggedIn)
             m_usbObjects = m_objects;
     }

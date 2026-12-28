@@ -1,7 +1,7 @@
 Name:       ru.codeagent43824.rutokentestapp
 Summary:    Rutoken ECP 3.0 test application
 Version:    1.3.1
-Release:    8
+Release:    9
 Group:      Qt/Qt
 License:    MIT
 URL:        https://github.com/code-agent-43824/aurora-rutoken
@@ -52,6 +52,9 @@ exact duplicates. CryptoPro CSP is not bundled or required.
 %{_datadir}/icons/hicolor/*/apps/%{name}.png
 
 %changelog
+* Mon Dec 28 2026 Codex - 1.3.1-9
+- Distinguish a failed object search from an empty device and retain write results.
+
 * Sun Dec 27 2026 Codex - 1.3.1-8
 - Reject invalid country codes and unrepresentable email addresses before CSR login.
 

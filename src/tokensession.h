@@ -26,6 +26,7 @@ class TokenSession : public QObject
     Q_PROPERTY(int outcome READ outcome NOTIFY changed) // 0 — нет, 1 — успех, -1 — ошибка
     Q_PROPERTY(QString result READ result NOTIFY changed)
     Q_PROPERTY(QVariantList objects READ objects NOTIFY changed)
+    Q_PROPERTY(bool objectsAvailable READ objectsAvailable NOTIFY changed)
     Q_PROPERTY(bool loggedIn READ loggedIn NOTIFY changed)
     Q_PROPERTY(qulonglong loggedInSlot READ loggedInSlot NOTIFY changed)
     // PEM последнего сформированного запроса на сертификат (CSR).
@@ -60,6 +61,7 @@ public:
     int outcome() const { return m_outcome; }
     QString result() const { return m_result; }
     QVariantList objects() const { return m_objects; }
+    bool objectsAvailable() const { return m_objectsAvailable; }
     bool loggedIn() const { return m_loggedIn; }
     qulonglong loggedInSlot() const { return m_cachedSlot; }
     QString lastCsr() const { return m_lastCsr; }
@@ -184,13 +186,13 @@ signals:
     void changed();
     void nfcWarningChanged();
     void finished(int outcome, const QString &message, const QVariantList &objects,
-                  bool refreshed = false); // из рабочего потока
+                  bool objectsAvailable = true); // из рабочего потока
     void csrFinished(int outcome, const QString &message, const QString &pem);        // из рабочего потока
 
 private:
     void run(qulonglong slotId, const QString &pin, bool doLogin);
     void onFinished(int outcome, const QString &message, const QVariantList &objects,
-                    bool refreshed);
+                    bool objectsAvailable);
     void onCsrFinished(int outcome, const QString &message, const QString &pem);
 
     void forgetLogin();
@@ -217,6 +219,7 @@ private:
     bool m_busy = false;
     int m_outcome = 0;
     QString m_result;
+    bool m_objectsAvailable = false;
     QVariantList m_objects;
 
     // Запомненный вход (USB). PIN хранится в UTF-8 и обнуляется при сбросе.
@@ -237,7 +240,6 @@ private:
     QVariantList m_nfcCryptoProCertificates;
     QVariantList m_nfcCryptoProContainers;
     bool m_nfcAuthenticated = false;
-    bool m_writeRefreshed = false;
     // Серийники логически отключённых USB-токенов (скрыты до переподключения).
     QStringList m_suppressedUsb;
     // Текущая операция изменила пользовательский PIN → при успехе сбросить кэш входа.

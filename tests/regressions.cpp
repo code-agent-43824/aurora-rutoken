@@ -18,7 +18,7 @@ namespace {
 // Два сертификата и копия первого на одной паре. Сначала отдаём ключ,
 // чтобы проверить, что сбой удаления сертификата сохраняет ключ.
 using Handles = QVector<CK_OBJECT_HANDLE>;
-enum Failure { None, Init, Fetch, Final, Class, Value, RemoveCert, RemoveKey };
+enum Failure { None, Init, Fetch, Final, Class, Value, RemoveCert, RemoveKey, Empty, AfterDelete };
 Failure failAt;
 Handles pending, removed;
 int idCalls, finalCalls, loginCalls, sessionEnds;
@@ -66,6 +66,8 @@ CK_FUNCTION_LIST_PREFIX fakeApi()
                     pending.clear();
             }
         }
+        if (failAt == Empty)
+            pending.clear();
         return CKR_OK;
     };
     api.C_FindObjects = [](CK_SESSION_HANDLE, CK_OBJECT_HANDLE *out, CK_ULONG, CK_ULONG *n) -> CK_RV {
@@ -78,7 +80,7 @@ CK_FUNCTION_LIST_PREFIX fakeApi()
     };
     api.C_FindObjectsFinal = [](CK_SESSION_HANDLE) -> CK_RV {
         ++finalCalls;
-        return failAt == Final ? 5 : CKR_OK;
+        return failAt == Final || (failAt == AfterDelete && !removed.isEmpty()) ? 5 : CKR_OK;
     };
     api.C_GetAttributeValue = [](CK_SESSION_HANDLE, CK_OBJECT_HANDLE h, CK_ATTRIBUTE *a,
                                  CK_ULONG) -> CK_RV {
@@ -163,6 +165,73 @@ private slots:
         QTRY_VERIFY(!session.busy());
         QVERIFY(!session.loggedIn());
         QVERIFY(session.objects().isEmpty());
+        QVERIFY(!session.objectsAvailable());
+    }
+
+    void failedSearchAndEmptyDevice()
+    {
+        TokenSession session(nullptr, reinterpret_cast<QFunctionPointer>(listFunctions));
+        session.syncWithTokens({device(1, "A", "USB")});
+        failAt = Final;
+        session.openUsb(1, "A");
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(session.outcome(), -1);
+        QVERIFY(!session.objectsAvailable());
+        session.login(1, "test");
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(session.outcome(), -1);
+        QVERIFY(!session.loggedIn());
+        QVERIFY(!session.objectsAvailable());
+        QVERIFY(session.result().contains("список объектов"));
+        failAt = Empty;
+        session.login(1, "test");
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(session.outcome(), 1);
+        QVERIFY(session.loggedIn());
+        QVERIFY(session.objectsAvailable());
+        QVERIFY(session.objects().isEmpty());
+    }
+
+    void failedRefreshAfterDelete()
+    {
+        TokenSession session(nullptr, reinterpret_cast<QFunctionPointer>(listFunctions));
+        session.syncWithTokens({device(1, "A", "USB")});
+        session.openUsb(1, "A");
+        QTRY_VERIFY(!session.busy());
+        session.login(1, "test");
+        QTRY_VERIFY(!session.busy());
+        failAt = AfterDelete;
+        session.deleteObjectsCached(1, "78", "QQ==", false);
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(removed, (Handles{1, 4}));
+        QCOMPARE(session.outcome(), 1);
+        QVERIFY(session.result().contains("Удалено"));
+        QVERIFY(session.result().contains("список объектов"));
+        QVERIFY(!session.objectsAvailable());
+        QVERIFY(!session.loggedIn());
+
+        removed.clear();
+        session.deleteCertPublic(1, "78", "QQ==");
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(removed, (Handles{1, 4}));
+        QCOMPARE(session.outcome(), 1);
+        QVERIFY(session.result().contains("список объектов"));
+        QVERIFY(!session.objectsAvailable());
+
+        // После ошибки чтения NFC сохраняет последний подтверждённый снимок.
+        removed.clear();
+        session.syncWithTokens({device(1, "A", "NFC")});
+        const auto card = session.selectNfc(true);
+        session.nfcRead(1, "test");
+        QTRY_VERIFY(!session.busy());
+        session.commitNfc(card, true);
+        QCOMPARE(session.nfcObjects().size(), 2);
+        session.deleteObjects(1, "test", "78", "QQ==", false);
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(removed, (Handles{1, 4}));
+        QVERIFY(!session.objectsAvailable());
+        session.updateNfcObjects();
+        QCOMPARE(session.nfcObjects().size(), 2);
     }
 
     void rejectReplacedNfc()
@@ -381,7 +450,8 @@ private slots:
 
     void groupCopiesAndReuseId()
     {
-        const auto rows = pkcs11::listTokenObjects(&api, 1, true);
+        QVariantList rows;
+        QVERIFY(pkcs11::listTokenObjects(&api, 1, true, rows));
         QCOMPARE(rows.size(), 2);
         for (const auto &row : rows)
             QVERIFY(row.toMap().value("hasKey").toBool());

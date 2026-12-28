@@ -122,12 +122,13 @@ QVariantMap makeKey(const QString &idHex, const QString &idText, const QString &
 
 namespace pkcs11 {
 
-QVariantList listTokenObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle, bool loggedIn)
+bool listTokenObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle, bool loggedIn,
+                      QVariantList &out)
 {
-    QVariantList out;
+    out.clear();
     if (!fns || !fns->C_FindObjectsInit || !fns->C_FindObjects || !fns->C_FindObjectsFinal
             || !fns->C_GetAttributeValue)
-        return out;
+        return false;
 
     const CK_SESSION_HANDLE session = static_cast<CK_SESSION_HANDLE>(sessionHandle);
     const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
@@ -143,7 +144,7 @@ QVariantList listTokenObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessio
         for (int k = 0; k < 2; ++k) {
             QVector<CK_OBJECT_HANDLE> handles;
             if (!findByClass(fns, session, keyClasses[k], handles))
-                return QVariantList();
+                return false;
             for (int i = 0; i < handles.size(); ++i) {
                 const CK_OBJECT_HANDLE obj = handles.at(i);
                 const QByteArray id = readByteAttr(fns, session, obj, CKA_ID);
@@ -167,7 +168,7 @@ QVariantList listTokenObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessio
     QSet<QString> shownCertificates;
     QVector<CK_OBJECT_HANDLE> certs;
     if (!findByClass(fns, session, CKO_CERTIFICATE, certs))
-        return QVariantList();
+        return false;
     for (int i = 0; i < certs.size(); ++i) {
         const CK_OBJECT_HANDLE obj = certs.at(i);
         const QByteArray id = readByteAttr(fns, session, obj, CKA_ID);
@@ -287,7 +288,7 @@ QVariantList listTokenObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessio
     }
 
     out.append(expiredCertificates);
-    return out;
+    return true;
 }
 
 QPair<bool, QString> destroyObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long session,

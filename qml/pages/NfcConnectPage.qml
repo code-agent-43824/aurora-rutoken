@@ -99,7 +99,11 @@ Page {
                                        : tokenSession.outcome
     }
 
+    property string refreshWarning: ""
+
     function opResult() {
+        if (page.refreshWarning.length > 0)
+            return cryptoProSession.createResult + "\n" + page.refreshWarning
         if (tokenSession.outcome < 0 && (page.operation === "generate" || page.operation === "import"))
             return tokenSession.result + " " + qsTr("Check device contents before starting a new write.")
         return page.isCryptoProWrite() ? cryptoProSession.createResult
@@ -260,6 +264,8 @@ Page {
                 page.step = 4
                 if (tokenSession.outcome === 1)
                     tokenSession.commitNfc(page.lastToken, true)
+                else
+                    page.refreshWarning = tokenSession.result
                 return
             }
             // Операции КриптоПро идут мимо PKCS#11: их состояние здесь не

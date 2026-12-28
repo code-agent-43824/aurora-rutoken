@@ -36,7 +36,6 @@ Page {
         target: tokenSession
         onChanged: if (tokenSession.busy) page.containerMessage = ""
     }
-    property bool loginAttempted: false
 
     // Живая метка. USB — по slotId из TokenWatcher (обновляется по tokensChanged);
     // NFC — из снимка nfcToken (обновляется через setNfcLabel).
@@ -367,7 +366,6 @@ Page {
             acceptText: qsTr("Log in")
         })
         pad.entered.connect(function(pin) {
-            page.loginAttempted = true
             tokenSession.login(page.slotId, pin)
         })
     }
@@ -635,6 +633,7 @@ Page {
                 // Результат последней операции (удаление/создание/импорт), в т.ч.
                 // итог тестовой подписи после генерации.
                 Label {
+                    id: writeResult
                     x: Theme.horizontalPageMargin
                     width: parent.width - 2 * Theme.horizontalPageMargin
                     wrapMode: Text.Wrap
@@ -664,8 +663,9 @@ Page {
                     width: parent.width - 2 * Theme.horizontalPageMargin
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    visible: page.connection !== "NFC" && page.loginAttempted
-                             && !tokenSession.busy && tokenSession.outcome === -1
+                    visible: page.connection !== "NFC" && !tokenSession.objectsAvailable
+                             && !tokenSession.busy && tokenSession.outcome !== 0
+                             && (!writeResult.visible || page.containerMessage.length > 0)
                     text: tokenSession.result
                     color: "#f44336"
                     font.pixelSize: Theme.fontSizeMedium
@@ -674,7 +674,8 @@ Page {
                 Label {
                     x: Theme.horizontalPageMargin
                     width: parent.width - 2 * Theme.horizontalPageMargin
-                    visible: page.objectsModel.length === 0
+                    visible: page.objectsModel.length === 0 && !page.objectsLoading
+                             && (page.connection === "NFC" || tokenSession.objectsAvailable)
                     wrapMode: Text.Wrap
                     text: qsTr("No certificates or keys found on the Rutoken")
                     color: Theme.secondaryHighlightColor

@@ -19,7 +19,9 @@ namespace pkcs11 {
 //    сертификатов keysKnown=false.
 // Точные копии сертификата (тот же DER и CKA_ID) дают одну строку.
 // Каждый элемент несёт source="PKCS#11" (пока единственный способ чтения).
-QVariantList listTokenObjects(CK_FUNCTION_LIST_PREFIX *functions, unsigned long session, bool loggedIn);
+// false — поиск прерван, отличаем его от успешно прочитанного пустого списка.
+bool listTokenObjects(CK_FUNCTION_LIST_PREFIX *functions, unsigned long session, bool loggedIn,
+                      QVariantList &out);
 
 // Удалить объекты с заданным CKA_ID:
 //  - certificateDer непустой — сертификаты этого CKA_ID с точно такими байтами
