@@ -509,6 +509,17 @@ Page {
                 description: page.connection.length > 0 ? page.connection : qsTr("device")
             }
 
+            Label {
+                visible: page.connection !== "NFC" && !tokenWatcher.snapshotValid
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * Theme.horizontalPageMargin
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: tokenWatcher.status
+                color: Theme.highlightColor
+                font.pixelSize: Theme.fontSizeSmall
+            }
+
             // === Переключатель вида (Свойства | Объекты) ===
             Row {
                 id: switcher

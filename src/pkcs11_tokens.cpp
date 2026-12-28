@@ -1,11 +1,12 @@
 #include "pkcs11_tokens.h"
+#include "pkcs11_errors.h"
 #include "pkcs11_minimal.h"
 
 #include <QtCore/QStringList>
 #include <QtCore/QVariantMap>
 #include <QtCore/QVector>
 
-#include <cstring>
+#include <climits>
 
 namespace {
 
@@ -52,37 +53,45 @@ QString connectionType(const QString &slotName)
     return QString();
 }
 
-QVariantList listConnectedTokens(CK_FUNCTION_LIST_PREFIX *functions)
+QString listConnectedTokens(CK_FUNCTION_LIST_PREFIX *functions, QVariantList &cards)
 {
-    QVariantList out;
     if (!functions || !functions->C_GetSlotList || !functions->C_GetSlotInfo
             || !functions->C_GetTokenInfo)
-        return out;
+        return QStringLiteral("Библиотека не предоставляет функции опроса устройств");
 
     CK_ULONG count = 0;
-    if (functions->C_GetSlotList(CK_TRUE_VALUE, nullptr, &count) != CKR_OK || count == 0)
-        return out;
+    CK_RV rv = functions->C_GetSlotList(CK_TRUE_VALUE, nullptr, &count);
+    if (rv != CKR_OK)
+        return QStringLiteral("C_GetSlotList: ") + rvMessage(rv);
+    if (count == 0) {
+        cards.clear();
+        return QString();
+    }
+    if (count > INT_MAX / sizeof(CK_SLOT_ID))
+        return QStringLiteral("Слишком много слотов PKCS#11");
 
     QVector<CK_SLOT_ID> slotIds(static_cast<int>(count));
-    if (functions->C_GetSlotList(CK_TRUE_VALUE, slotIds.data(), &count) != CKR_OK)
-        return out;
+    rv = functions->C_GetSlotList(CK_TRUE_VALUE, slotIds.data(), &count);
+    if (rv != CKR_OK)
+        return QStringLiteral("C_GetSlotList: ") + rvMessage(rv);
+    if (count > static_cast<CK_ULONG>(slotIds.size()))
+        return QStringLiteral("Изменилось число слотов PKCS#11");
 
+    QVariantList out;
     for (CK_ULONG i = 0; i < count; ++i) {
         const CK_SLOT_ID id = slotIds[static_cast<int>(i)];
 
-        CK_SLOT_INFO slotInfo;
-        std::memset(&slotInfo, 0, sizeof(slotInfo));
-        QString slotName;
-        QString connection;
-        if (functions->C_GetSlotInfo(id, &slotInfo) == CKR_OK) {
-            slotName = fixedText(slotInfo.slotDescription, sizeof(slotInfo.slotDescription));
-            connection = connectionType(slotName);
-        }
+        CK_SLOT_INFO slotInfo = {};
+        rv = functions->C_GetSlotInfo(id, &slotInfo);
+        if (rv != CKR_OK)
+            return QStringLiteral("C_GetSlotInfo: ") + rvMessage(rv);
+        const QString slotName = fixedText(slotInfo.slotDescription, sizeof(slotInfo.slotDescription));
+        const QString connection = connectionType(slotName);
 
-        CK_TOKEN_INFO tokenInfo;
-        std::memset(&tokenInfo, 0, sizeof(tokenInfo));
-        if (functions->C_GetTokenInfo(id, &tokenInfo) != CKR_OK)
-            continue;
+        CK_TOKEN_INFO tokenInfo = {};
+        rv = functions->C_GetTokenInfo(id, &tokenInfo);
+        if (rv != CKR_OK)
+            return QStringLiteral("C_GetTokenInfo: ") + rvMessage(rv);
 
         QStringList flags;
         if (tokenInfo.flags & CKF_TOKEN_INITIALIZED)
@@ -109,7 +118,8 @@ QVariantList listConnectedTokens(CK_FUNCTION_LIST_PREFIX *functions)
         out.append(card);
     }
 
-    return out;
+    cards.swap(out);
+    return QString();
 }
 
 } // namespace pkcs11

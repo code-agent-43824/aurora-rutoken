@@ -18,7 +18,8 @@ namespace {
 // Два сертификата и копия первого на одной паре. Сначала отдаём ключ,
 // чтобы проверить, что сбой удаления сертификата сохраняет ключ.
 using Handles = QVector<CK_OBJECT_HANDLE>;
-enum Failure { None, Init, Fetch, Final, Class, Value, RemoveCert, RemoveKey, Empty, AfterDelete };
+enum Failure { None, Init, Fetch, Final, Class, Value, RemoveCert, RemoveKey, Empty, AfterDelete,
+               SlotCount, SlotList, SlotInfo, TokenInfo, NoSlots };
 Failure failAt;
 Handles pending, removed;
 int idCalls, finalCalls, loginCalls, sessionEnds;
@@ -35,6 +36,24 @@ CK_FUNCTION_LIST_PREFIX fakeApi()
     CK_FUNCTION_LIST_PREFIX api = {};
     api.C_Initialize = [](void *) { return CKR_OK; };
     api.C_Finalize = [](void *) { ++sessionEnds; return CKR_OK; };
+    api.C_GetSlotList = [](CK_BBOOL, CK_SLOT_ID *ids, CK_ULONG *count) -> CK_RV {
+        if (failAt == (ids ? SlotList : SlotCount))
+            return 5;
+        if (ids) {
+            if (*count < 2)
+                return 5;
+            ids[0] = 1;
+            ids[1] = 2;
+        }
+        *count = failAt == NoSlots ? 0 : 2;
+        return CKR_OK;
+    };
+    api.C_GetSlotInfo = [](CK_SLOT_ID slot, CK_SLOT_INFO *info) -> CK_RV {
+        if (slot == 2 && failAt == SlotInfo)
+            return 5;
+        std::memcpy(info->slotDescription, slot == 1 ? "USB" : "NFC", 3);
+        return CKR_OK;
+    };
     api.C_OpenSession = [](CK_SLOT_ID slot, CK_FLAGS, void *, void *, CK_SESSION_HANDLE *s) {
         *s = slot;
         return CKR_OK;
@@ -44,7 +63,9 @@ CK_FUNCTION_LIST_PREFIX fakeApi()
         ++loginCalls;
         return loginResult;
     };
-    api.C_GetTokenInfo = [](CK_SLOT_ID, CK_TOKEN_INFO *info) {
+    api.C_GetTokenInfo = [](CK_SLOT_ID slot, CK_TOKEN_INFO *info) -> CK_RV {
+        if (slot == 2 && failAt == TokenInfo)
+            return 5;
         std::memset(info->serialNumber, ' ', sizeof(info->serialNumber));
         std::memcpy(info->serialNumber, deviceSerial.constData(), deviceSerial.size());
         return CKR_OK;
@@ -380,6 +401,7 @@ private slots:
     {
         {
             TokenSession session(nullptr, reinterpret_cast<QFunctionPointer>(listFunctions));
+            session.syncWithTokens({device(1, "A", "USB")});
             session.openUsb(1, "A");
             QVERIFY(session.busy());
         }
@@ -402,6 +424,101 @@ private slots:
         QCOMPARE(versions, 1);
         diagnostics.setCryptoProEnabled(false);
         QVERIFY(diagnostics.rows().isEmpty());
+    }
+
+    void slotEnumerationError_data()
+    {
+        QTest::addColumn<int>("failure");
+        QTest::newRow("count") << int(SlotCount);
+        QTest::newRow("list") << int(SlotList);
+        QTest::newRow("reader") << int(SlotInfo);
+        QTest::newRow("device") << int(TokenInfo);
+    }
+
+    void slotEnumerationError()
+    {
+        QFETCH(int, failure);
+        const auto getList = reinterpret_cast<QFunctionPointer>(listFunctions);
+        TokenWatcher watcher(nullptr, getList);
+        TokenSession session(nullptr, getList);
+        connect(&watcher, &TokenWatcher::tokensChanged, &session, [&]() {
+            session.syncWithTokens(watcher.tokens(), watcher.snapshotValid());
+        });
+        int snapshots = 0;
+        connect(&watcher, &TokenWatcher::snapshotReady, &session, [&]() {
+            ++snapshots;
+        }, Qt::QueuedConnection);
+        watcher.start();
+        QTRY_COMPARE(snapshots, 1);
+        const auto devices = watcher.tokens();
+        QCOMPARE(devices.size(), 2);
+        session.openUsb(1, "A");
+        QTRY_VERIFY(!session.busy());
+        session.login(1, "test");
+        QTRY_VERIFY(!session.busy());
+        QVERIFY(session.loggedIn());
+        QVERIFY(session.usbReaderSelected("USB"));
+        const auto objects = session.objects();
+        QCOMPARE(objects.size(), 2);
+
+        failAt = Failure(failure);
+        watcher.refresh();
+        QTRY_COMPARE(snapshots, 2);
+        QVERIFY(!watcher.snapshotValid());
+        QVERIFY(watcher.status().contains("C_Get"));
+        QCOMPARE(watcher.tokens(), devices);
+        QVERIFY(session.loggedIn());
+        QCOMPARE(session.objects(), objects);
+        QVERIFY(!session.usbReaderSelected("USB"));
+        session.deleteObjectsCached(1, "78", "QQ==", true);
+        QVERIFY(!session.busy());
+        QCOMPARE(session.outcome(), -1);
+        QCOMPARE(loginCalls, 1);
+        QVERIFY(removed.isEmpty());
+        session.deleteCertPublic(1, "78", "QQ==");
+        QVERIFY(!session.busy());
+        QVERIFY(removed.isEmpty());
+        session.login(1, "test");
+        QVERIFY(!session.busy());
+        session.refreshUsbObjects();
+        QVERIFY(!session.busy());
+        QCOMPARE(loginCalls, 1);
+
+        failAt = None;
+        watcher.refresh();
+        QTRY_COMPARE(snapshots, 3);
+        QVERIFY(watcher.snapshotValid());
+        QVERIFY(session.loggedIn());
+        QVERIFY(session.usbReaderSelected("USB"));
+        QCOMPARE(session.objects(), objects);
+        QCOMPARE(loginCalls, 1);
+        failAt = Failure(failure);
+        watcher.refresh();
+        QTRY_COMPARE(snapshots, 4);
+        QVERIFY(session.selectNfc(true).isEmpty());
+        QVERIFY(!session.nfcWarning().isEmpty());
+        session.openUsb(1, "A");
+        QVERIFY(!session.busy());
+        deviceSerial = "B";
+        failAt = None;
+        watcher.refresh();
+        QTRY_COMPARE(snapshots, 5);
+        QVERIFY(!session.loggedIn());
+        QVERIFY(session.objects().isEmpty());
+        QCOMPARE(loginCalls, 1);
+
+        session.openUsb(1, "B");
+        QTRY_VERIFY(!session.busy());
+        session.login(1, "new");
+        QTRY_VERIFY(!session.busy());
+        QVERIFY(session.loggedIn());
+        failAt = NoSlots;
+        watcher.refresh();
+        QTRY_COMPARE(snapshots, 6);
+        QVERIFY(watcher.snapshotValid());
+        QVERIFY(watcher.tokens().isEmpty());
+        QVERIFY(!session.loggedIn());
+        QVERIFY(session.objects().isEmpty());
     }
 
     void restartMonitorAfterTransientFailure()
@@ -534,6 +651,8 @@ int main(int argc, char **argv)
     QCoreApplication app(argc, argv);
     // В дочерних процессах нет обращения к библиотекам или устройству.
     if (app.arguments().value(1) == "--pkcs11-slot-event-helper") {
+        if (qgetenv("MOCK_MONITOR_LOG").isEmpty())
+            return app.exec(); // ожидание событий до остановки TokenWatcher
         QFile log(QString::fromUtf8(qgetenv("MOCK_MONITOR_LOG")));
         if (!log.open(QFile::Append) || log.write("x") != 1 || !log.flush())
             return 1;

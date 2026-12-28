@@ -69,8 +69,9 @@ int main(int argc, char *argv[])
     // Изменение набора токенов: сброс входа при пропаже USB-слота и снятие
     // подавления с отключённых USB-токенов.
     QObject::connect(&tokenWatcher, &TokenWatcher::tokensChanged, &tokenSession, [&]() {
-        tokenSession.syncWithTokens(tokenWatcher.tokens());
-        cryptoProSession.syncWithTokens(tokenWatcher.tokens());
+        tokenSession.syncWithTokens(tokenWatcher.tokens(), tokenWatcher.snapshotValid());
+        if (tokenWatcher.snapshotValid())
+            cryptoProSession.syncWithTokens(tokenWatcher.tokens());
     });
 
     QScopedPointer<QQuickView> view(Aurora::Application::createView());

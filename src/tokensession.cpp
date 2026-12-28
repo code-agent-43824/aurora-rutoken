@@ -113,6 +113,8 @@ QString openSelectedSession(CK_FUNCTION_LIST_PREFIX *fns, CK_SLOT_ID slotId,
 
 const QString kListReadFailed = QStringLiteral(
     "Не удалось прочитать список объектов. Подключите устройство заново");
+const QString kRefreshDevices = QStringLiteral(
+    "Не удалось проверить подключение. Обновите список устройств");
 
 // Результат операции записи на токен для доставки в UI-поток.
 struct WriteOutcome {
@@ -306,9 +308,34 @@ bool TokenSession::usbPresent(qulonglong slot, const QString &serial) const
     return false;
 }
 
-void TokenSession::openUsb(qulonglong slotId, const QString &serial)
+bool TokenSession::canStartDeviceOperation()
 {
     if (m_busy)
+        return false;
+    if (m_tokensVerified)
+        return true;
+    m_outcome = -1;
+    m_result = kRefreshDevices;
+    emit changed();
+    return false;
+}
+
+bool TokenSession::canUseCachedPin(qulonglong slotId)
+{
+    if (!canStartDeviceOperation())
+        return false;
+    if (m_loggedIn && !m_targetNfc && m_cachedSlot == slotId
+            && m_cachedSerial == expectedSerial(slotId) && !m_cachedPin.isEmpty())
+        return true;
+    m_outcome = -1;
+    m_result = QStringLiteral("Сначала войдите по PIN-коду");
+    emit changed();
+    return false;
+}
+
+void TokenSession::openUsb(qulonglong slotId, const QString &serial)
+{
+    if (!canStartDeviceOperation())
         return;
     m_targetSlot = slotId;
     m_targetSerial = serial;
@@ -329,7 +356,7 @@ void TokenSession::openUsb(qulonglong slotId, const QString &serial)
 
 bool TokenSession::usbReaderSelected(const QString &reader) const
 {
-    if (m_targetNfc || reader.isEmpty() || m_targetSerial.isEmpty())
+    if (!m_tokensVerified || m_targetNfc || reader.isEmpty() || m_targetSerial.isEmpty())
         return false;
     for (const QVariant &value : m_tokens) {
         const QVariantMap token = value.toMap();
@@ -343,8 +370,7 @@ bool TokenSession::usbReaderSelected(const QString &reader) const
 
 void TokenSession::refreshUsbObjects()
 {
-    if (!m_busy && !m_targetNfc && m_loggedIn && m_cachedSerial == m_targetSerial
-            && m_cachedSlot == m_targetSlot)
+    if (!m_targetNfc && m_loggedIn && canUseCachedPin(m_targetSlot))
         login(m_targetSlot, QString::fromUtf8(m_cachedPin.constData(), m_cachedPin.size()));
 }
 
@@ -352,6 +378,13 @@ QVariantMap TokenSession::selectNfc(bool initial)
 {
     if (m_busy)
         return QVariantMap();
+    if (!m_tokensVerified) {
+        if (m_nfcWarning != kRefreshDevices) {
+            m_nfcWarning = kRefreshDevices;
+            emit nfcWarningChanged();
+        }
+        return QVariantMap();
+    }
     const QString expected = m_nfcToken.value(QStringLiteral("serial")).toString();
     QVariantMap selected;
     QString warning;
@@ -392,7 +425,7 @@ void TokenSession::clear()
 
 void TokenSession::login(qulonglong slotId, const QString &pin)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     // Запоминаем PIN как ожидающий; onFinished закэширует его только при успехе.
     m_pendingPin = pin.toUtf8();
@@ -403,7 +436,7 @@ void TokenSession::login(qulonglong slotId, const QString &pin)
 
 void TokenSession::preview(qulonglong slotId)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     m_pendingIsLogin = false;
     run(slotId, QString(), /*doLogin*/ false);
@@ -411,7 +444,7 @@ void TokenSession::preview(qulonglong slotId)
 
 void TokenSession::nfcRead(qulonglong slotId, const QString &pin)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     m_pendingIsLogin = false; // NFC не запоминает PIN
     run(slotId, pin, /*doLogin*/ true);
@@ -438,26 +471,16 @@ void TokenSession::logout()
 void TokenSession::generateKeyPairCached(qulonglong slotId, const QString &algorithm,
                                          const QString &label)
 {
-    if (!m_loggedIn || m_targetNfc || m_cachedSlot != slotId
-            || m_cachedSerial != expectedSerial(slotId) || m_cachedPin.isEmpty()) {
-        m_outcome = -1;
-        m_result = QStringLiteral("Сначала войдите по PIN-коду");
-        emit changed();
+    if (!canUseCachedPin(slotId))
         return;
-    }
     generateKeyPair(slotId, QString::fromUtf8(m_cachedPin.constData(), m_cachedPin.size()), algorithm, label);
 }
 
 void TokenSession::importCertificateCached(qulonglong slotId, const QString &filePath,
                                            const QString &label)
 {
-    if (!m_loggedIn || m_targetNfc || m_cachedSlot != slotId
-            || m_cachedSerial != expectedSerial(slotId) || m_cachedPin.isEmpty()) {
-        m_outcome = -1;
-        m_result = QStringLiteral("Сначала войдите по PIN-коду");
-        emit changed();
+    if (!canUseCachedPin(slotId))
         return;
-    }
     importCertificate(slotId, QString::fromUtf8(m_cachedPin.constData(), m_cachedPin.size()), filePath, label);
 }
 
@@ -465,7 +488,7 @@ void TokenSession::deleteObjects(qulonglong slotId, const QString &pin,
                                  const QString &idHex, const QString &certificateDerB64,
                                  bool keysToo)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     m_objectsAvailable = false;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
@@ -509,13 +532,8 @@ void TokenSession::deleteObjects(qulonglong slotId, const QString &pin,
 void TokenSession::deleteObjectsCached(qulonglong slotId, const QString &idHex,
                                        const QString &certificateDerB64, bool keysToo)
 {
-    if (!m_loggedIn || m_targetNfc || m_cachedSlot != slotId
-            || m_cachedSerial != expectedSerial(slotId) || m_cachedPin.isEmpty()) {
-        m_outcome = -1;
-        m_result = QStringLiteral("Сначала войдите по PIN-коду");
-        emit changed();
+    if (!canUseCachedPin(slotId))
         return;
-    }
     deleteObjects(slotId, QString::fromUtf8(m_cachedPin.constData(), m_cachedPin.size()), idHex,
                   certificateDerB64, keysToo);
 }
@@ -523,7 +541,7 @@ void TokenSession::deleteObjectsCached(qulonglong slotId, const QString &idHex,
 void TokenSession::deleteCertPublic(qulonglong slotId, const QString &idHex,
                                     const QString &certificateDerB64)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     m_pendingIsLogin = false;
     if (!m_getFunctionList) {
@@ -595,8 +613,11 @@ void TokenSession::deleteCertPublic(qulonglong slotId, const QString &idHex,
     });
 }
 
-void TokenSession::syncWithTokens(const QVariantList &tokens)
+void TokenSession::syncWithTokens(const QVariantList &tokens, bool verified)
 {
+    m_tokensVerified = verified;
+    if (!verified)
+        return;
     m_tokens = tokens;
     // Удаление устройства нельзя пропустить даже во время операции.
     if (m_loggedIn && !usbPresent(m_cachedSlot, m_cachedSerial)) {
@@ -683,7 +704,7 @@ void TokenSession::suppressUsb(const QString &serial)
 
 void TokenSession::changeUserPin(qulonglong slotId, const QString &oldPin, const QString &newPin)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     if (!m_getFunctionList) {
         m_outcome = -1;
@@ -730,7 +751,7 @@ void TokenSession::changeUserPin(qulonglong slotId, const QString &oldPin, const
 
 void TokenSession::changeSoPin(qulonglong slotId, const QString &oldSoPin, const QString &newSoPin)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     if (!m_getFunctionList) {
         m_outcome = -1;
@@ -775,7 +796,7 @@ void TokenSession::changeSoPin(qulonglong slotId, const QString &oldSoPin, const
 
 void TokenSession::unblockUserPin(qulonglong slotId, const QString &soPin)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     if (!m_getFunctionList || !m_exUnblockUserPin) {
         m_outcome = -1;
@@ -820,7 +841,7 @@ void TokenSession::unblockUserPin(qulonglong slotId, const QString &soPin)
 
 void TokenSession::changeTokenLabel(qulonglong slotId, const QString &userPin, const QString &label)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     if (!m_getFunctionList || !m_exSetTokenName) {
         m_outcome = -1;
@@ -868,7 +889,7 @@ void TokenSession::changeTokenLabel(qulonglong slotId, const QString &userPin, c
 void TokenSession::generateKeyPair(qulonglong slotId, const QString &pin,
                                    const QString &algorithm, const QString &label)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     m_objectsAvailable = false;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
@@ -906,7 +927,7 @@ void TokenSession::generateKeyPair(qulonglong slotId, const QString &pin,
 void TokenSession::importCertificate(qulonglong slotId, const QString &pin,
                                      const QString &filePath, const QString &label)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     m_objectsAvailable = false;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
@@ -953,7 +974,7 @@ void TokenSession::createCsr(qulonglong slotId, const QString &pin, const QStrin
                              const QString &locality, const QString &state,
                              const QString &email)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     m_pendingIsLogin = false; // не вход — не кэшировать PIN по завершении
     m_lastCsr.clear();
@@ -1008,13 +1029,8 @@ void TokenSession::createCsrCached(qulonglong slotId, const QString &idHex,
                                    const QString &locality, const QString &state,
                                    const QString &email)
 {
-    if (!m_loggedIn || m_targetNfc || m_cachedSlot != slotId
-            || m_cachedSerial != expectedSerial(slotId) || m_cachedPin.isEmpty()) {
-        m_outcome = -1;
-        m_result = QStringLiteral("Сначала войдите по PIN-коду");
-        emit changed();
+    if (!canUseCachedPin(slotId))
         return;
-    }
     createCsr(slotId, QString::fromUtf8(m_cachedPin.constData(), m_cachedPin.size()), idHex,
               commonName, organization, organizationUnit, country, locality, state, email);
 }
@@ -1024,7 +1040,7 @@ void TokenSession::signCms(qulonglong slotId, const QString &pin,
                            const QString &sourcePath, bool detached,
                            const QString &outputDir, const QString &outputName)
 {
-    if (m_busy)
+    if (!canStartDeviceOperation())
         return;
     m_pendingIsLogin = false;
     if (!m_getFunctionList) {
@@ -1081,13 +1097,8 @@ void TokenSession::signCmsCached(qulonglong slotId, const QString &idHex,
                                  const QString &sourcePath, bool detached,
                                  const QString &outputDir, const QString &outputName)
 {
-    if (!m_loggedIn || m_targetNfc || m_cachedSlot != slotId
-            || m_cachedSerial != expectedSerial(slotId) || m_cachedPin.isEmpty()) {
-        m_outcome = -1;
-        m_result = QStringLiteral("Сначала войдите по PIN-коду");
-        emit changed();
+    if (!canUseCachedPin(slotId))
         return;
-    }
     signCms(slotId, QString::fromUtf8(m_cachedPin.constData(), m_cachedPin.size()),
             idHex, certificateDerB64, sourcePath, detached, outputDir, outputName);
 }

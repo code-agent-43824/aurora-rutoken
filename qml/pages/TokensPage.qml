@@ -59,7 +59,7 @@ Page {
                 width: parent.width - 2 * Theme.horizontalPageMargin
                 x: Theme.horizontalPageMargin
                 spacing: Theme.paddingMedium
-                visible: page.usbTokens.length === 0
+                visible: tokenWatcher.snapshotValid && page.usbTokens.length === 0
 
                 Label {
                     width: parent.width
@@ -77,6 +77,8 @@ Page {
                 delegate: BackgroundItem {
                     width: content.width
                     height: cardColumn.height + Theme.paddingMedium
+                    enabled: tokenWatcher.snapshotValid
+                    opacity: enabled ? 1.0 : 0.5
 
                     onClicked: {
                         if (tokenSession.busy || cryptoProSession.createBusy)

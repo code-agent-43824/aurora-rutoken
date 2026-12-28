@@ -16,6 +16,7 @@ class TokenWatcher : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QVariantList tokens READ tokens NOTIFY tokensChanged)
+    Q_PROPERTY(bool snapshotValid READ snapshotValid NOTIFY tokensChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(bool libraryReady READ libraryReady NOTIFY statusChanged)
 
@@ -26,6 +27,7 @@ public:
     static int runSlotEventHelper();
 
     QVariantList tokens() const { return m_tokens; }
+    bool snapshotValid() const { return m_snapshotValid; }
     QString status() const { return m_status; }
     bool libraryReady() const { return m_getFunctionList != nullptr; }
 
@@ -55,6 +57,7 @@ private:
     QVariantList m_tokens;
     QString m_status;
     QString m_signature;
+    bool m_snapshotValid = false;
     bool m_snapshotRunning = false;
     bool m_snapshotPending = false;
     bool m_eventHelperReady = false;

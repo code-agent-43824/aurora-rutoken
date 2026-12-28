@@ -17,7 +17,7 @@ CoverBackground {
         }
         Label {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: tokenWatcher.tokens.length
+            text: tokenWatcher.snapshotValid ? tokenWatcher.tokens.length : "—"
             color: Theme.highlightColor
             font.pixelSize: Theme.fontSizeHuge
         }

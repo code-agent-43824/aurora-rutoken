@@ -256,7 +256,7 @@ void TokenWatcher::doSnapshot()
             return;
         }
 
-        cards = pkcs11::listConnectedTokens(functions);
+        error = pkcs11::listConnectedTokens(functions, cards);
 
         if (owns)
             functions->C_Finalize(nullptr);
@@ -269,18 +269,25 @@ void TokenWatcher::onSnapshotReady(const QVariantList &cards, const QString &err
 {
     m_snapshotRunning = false;
 
-    if (!error.isEmpty())
-        setStatus(error);
-    else
+    // Сбой опроса не подтверждает отключение. Сохраняем последний полный
+    // список и сообщаем о восстановлении даже при том же составе устройств.
+    const bool valid = error.isEmpty();
+    bool changed = m_snapshotValid != valid;
+    m_snapshotValid = valid;
+    if (valid) {
+        const QString signature = signatureOf(cards);
+        if (changed || signature != m_signature) {
+            m_signature = signature;
+            m_tokens = cards;
+            changed = true;
+        }
         setStatus(cards.isEmpty() ? QStringLiteral("Устройство Рутокен не подключено")
                                   : QStringLiteral("Подключено устройств: %1").arg(cards.size()));
-
-    const QString signature = signatureOf(cards);
-    if (signature != m_signature) {
-        m_signature = signature;
-        m_tokens = cards;
-        emit tokensChanged();
+    } else {
+        setStatus(QStringLiteral("Обновите список устройств. ") + error);
     }
+    if (changed)
+        emit tokensChanged();
 
     if (m_snapshotPending) {
         m_snapshotPending = false;

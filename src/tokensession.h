@@ -156,8 +156,8 @@ public:
     Q_INVOKABLE void suppressUsb(const QString &serial);
     // Синхронизация со списком TokenWatcher: сброс входа при пропаже USB-слота и
     // снятие подавления с серийников, которых больше нет. Вызывается при изменении
-    // списка TokenWatcher.
-    Q_INVOKABLE void syncWithTokens(const QVariantList &tokens);
+    // списка TokenWatcher. До успешного опроса нельзя использовать старый список для операции.
+    Q_INVOKABLE void syncWithTokens(const QVariantList &tokens, bool verified = true);
     Q_INVOKABLE void clear();
 
     // Управление PIN (v0.5), изолированный цикл под общим мьютексом:
@@ -191,6 +191,8 @@ signals:
     void csrFinished(int outcome, const QString &message, const QString &pem);        // из рабочего потока
 
 private:
+    bool canStartDeviceOperation();
+    bool canUseCachedPin(qulonglong slotId);
     void run(qulonglong slotId, const QString &pin, bool doLogin);
     void onFinished(int outcome, const QString &message, const QVariantList &objects,
                     bool objectsAvailable);
@@ -201,6 +203,7 @@ private:
     QString expectedSerial(qulonglong slot) const;
 
     QVariantList m_tokens;
+    bool m_tokensVerified = false;
     QString m_targetSerial;
     qulonglong m_targetSlot = 0;
     bool m_targetNfc = false;
