@@ -1,8 +1,8 @@
 # Техническая стабилизация
 
-В [тестовом релизе `ci-latest`](https://github.com/code-agent-43824/aurora-rutoken/releases/tag/ci-latest) проверена [сборка коммита `ac05410`](https://github.com/code-agent-43824/aurora-rutoken/actions/runs/52343529768). Номер версии задаёт [spec](../rpm/ru.codeagent43824.rutokentestapp.spec). Для `armv7hl` и `aarch64` проверены приложение и библиотека. SHA-256 всех четырёх скачанных RPM совпали с пакетами из Actions.
+В [тестовом релизе `ci-latest`](https://github.com/code-agent-43824/aurora-rutoken/releases/tag/ci-latest) проверена [сборка коммита `a1e1092`](https://github.com/code-agent-43824/aurora-rutoken/actions/runs/52664850250). Номер версии задаёт [spec](../rpm/ru.codeagent43824.rutokentestapp.spec). Для `armv7hl` и `aarch64` проверены приложение и библиотека. SHA-256 всех четырёх скачанных RPM совпали с пакетами из Actions.
 
-После отделения классификации от подписей QtTest прошёл локально. На физическом устройстве с Авророй и реальным КриптоПро CSP изменения ещё не проверены. [Следующий шаг](../HANDOFF.md).
+QtTest прошёл в Actions и локально, в том числе с AddressSanitizer и UndefinedBehaviorSanitizer. На физическом устройстве с Авророй и реальным КриптоПро CSP изменения ещё не проверены. [Следующий шаг](../HANDOFF.md).
 
 - Полнота пары и выбор контейнеров для чтения сохраняются при переименовании подписей. Проверено на имитации PKCS#11 и CapiLite.
 - При отказе в повторном входе для CSR или CMS приложение очищает сохранённый PIN и список объектов USB. Ошибка после успешного входа сохраняет доступ к объектам.
