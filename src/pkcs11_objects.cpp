@@ -137,13 +137,17 @@ bool listTokenObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle,
 
     // Ключи читаем только в залогиненной сессии: приватные ключи не видны без
     // входа, а до входа наличие ключа у сертификата неизвестно.
-    struct KeyEntry { QString idHex; QVariantMap map; bool consumed; };
+    struct KeyEntry {
+        QString idHex;
+        CK_OBJECT_CLASS cls;
+        QVariantMap map;
+        bool consumed;
+    };
     QVector<KeyEntry> keys;
     if (loggedIn) {
-        const CK_OBJECT_CLASS keyClasses[2] = { CKO_PRIVATE_KEY, CKO_PUBLIC_KEY };
-        for (int k = 0; k < 2; ++k) {
+        for (CK_OBJECT_CLASS cls : { CKO_PRIVATE_KEY, CKO_PUBLIC_KEY }) {
             QVector<CK_OBJECT_HANDLE> handles;
-            if (!findByClass(fns, session, keyClasses[k], handles))
+            if (!findByClass(fns, session, cls, handles))
                 return false;
             for (int i = 0; i < handles.size(); ++i) {
                 const CK_OBJECT_HANDLE obj = handles.at(i);
@@ -154,11 +158,7 @@ bool listTokenObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle,
                 CK_ULONG keyType = 0;
                 const QString keyTypeStr = readUlongAttr(fns, session, obj, CKA_KEY_TYPE, keyType)
                         ? keyTypeName(keyType) : QString();
-                KeyEntry entry;
-                entry.idHex = idHex;
-                entry.map = makeKey(idHex, idText, label, keyTypeStr, keyClasses[k]);
-                entry.consumed = false;
-                keys.append(entry);
+                keys.append(KeyEntry{idHex, cls, makeKey(idHex, idText, label, keyTypeStr, cls), false});
             }
         }
     }
@@ -262,8 +262,7 @@ bool listTokenObjects(CK_FUNCTION_LIST_PREFIX *fns, unsigned long sessionHandle,
             if (!idHex.isEmpty())
                 pairByIdHex.insert(idHex, index);
         }
-        const QString keyClass = keys[j].map.value(QStringLiteral("keyClass")).toString();
-        if (keyClass == QStringLiteral("закрытый ключ"))
+        if (keys[j].cls == CKO_PRIVATE_KEY)
             pairs[index].hasPrivate = true;
         else
             pairs[index].hasPublic = true;

@@ -2,9 +2,10 @@
 #define CRYPTOPRO_CAPI_MINIMAL_H
 
 #include <QtCore/QtGlobal>
+#include <QtCore/QVariantMap>
 #include <cstddef>
 
-// Минимальный ABI CryptoAPI/CapiLite, необходимый read-only адаптеру v1.2.
+// Минимальный ABI CryptoAPI/CapiLite для чтения и записи через КриптоПро CSP.
 // Proprietary заголовки и библиотеки КриптоПро не нужны при сборке: функции
 // разрешаются из внешней libcapi20.so только во время выполнения.
 namespace capi {
@@ -194,6 +195,37 @@ static_assert(offsetof(CertRequestInfo, subject) == sizeof(void *),
               "CERT_REQUEST_INFO subject offset");
 static_assert(offsetof(CertRequestInfo, subjectPublicKeyInfo) == 3 * sizeof(void *),
               "CERT_REQUEST_INFO public key offset");
+
+// Внутренняя таблица функций. Рабочий процесс заполняет её из CapiLite,
+// тест передаёт реализации без загрузки провайдера.
+struct Api
+{
+    CryptEnumProvidersAFn enumProviders = nullptr;
+    CryptAcquireContextAFn acquireContext = nullptr;
+    CryptReleaseContextFn releaseContext = nullptr;
+    CryptGetProvParamFn getProvParam = nullptr;
+    // Необязательные: без них остаётся только хранилище «MY».
+    CryptGetUserKeyFn getUserKey = nullptr;
+    CryptGetKeyParamFn getKeyParam = nullptr;
+    CryptDestroyKeyFn destroyKey = nullptr;
+    CryptExportKeyFn exportKey = nullptr;
+    // Только для helper-режима записи (v1.3).
+    CryptGenKeyFn genKey = nullptr;
+    CryptSetProvParamFn setProvParam = nullptr;
+    // Код последней ошибки провайдера: без него сообщения о неудаче — догадки.
+    GetLastErrorFn getLastError = nullptr;
+    CertStrToNameAFn strToName = nullptr;
+    CryptExportPublicKeyInfoFn exportPublicKeyInfo = nullptr;
+    CryptSignAndEncodeCertificateFn signAndEncode = nullptr;
+    CertOpenSystemStoreAFn openSystemStore = nullptr;
+    CertEnumCertificatesInStoreFn enumCertificates = nullptr;
+    CertGetCertificateContextPropertyFn getCertificateProperty = nullptr;
+    CertFreeCertificateContextFn freeCertificate = nullptr;
+    CryptAcquireCertificatePrivateKeyFn acquireCertificateKey = nullptr;
+    CertCloseStoreFn closeStore = nullptr;
+};
+
+QVariantMap scan(const Api &api, const QString &libraryPath, const QList<int> &allowedProviderTypes);
 
 } // namespace capi
 

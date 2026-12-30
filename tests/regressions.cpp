@@ -7,6 +7,7 @@
 #include "tokenwatcher.h"
 #include "exportfile.h"
 #include "cryptoprosession.h"
+#include "cryptopro_capi_minimal.h"
 #include <climits>
 #include <cstdio>
 
@@ -633,6 +634,113 @@ private slots:
         const auto result = pkcs11::destroyObjects(&api, 1, "x", "A", true);
         QVERIFY(!result.first);
         QVERIFY(result.second.contains("2 из 3"));
+    }
+
+    void keysWithoutCertificates()
+    {
+        auto fns = fakeApi();
+        fns.C_FindObjectsInit = [](CK_SESSION_HANDLE, CK_ATTRIBUTE *attrs, CK_ULONG n) -> CK_RV {
+            if (n != 1 || attrs[0].type != CKA_CLASS)
+                return 5;
+            const auto cls = *static_cast<CK_OBJECT_CLASS *>(attrs[0].pValue);
+            pending.clear();
+            if (cls == CKO_PRIVATE_KEY)
+                pending = {1, 2};
+            if (cls == CKO_PUBLIC_KEY)
+                pending = {3, 4};
+            return CKR_OK;
+        };
+        fns.C_GetAttributeValue = [](CK_SESSION_HANDLE, CK_OBJECT_HANDLE h, CK_ATTRIBUTE *a,
+                                     CK_ULONG) -> CK_RV {
+            if (a->type != CKA_ID || (a->pValue && a->ulValueLen < 1))
+                return 5;
+            // 1 и 3 образуют пару. 2 и 4 имеют разные идентификаторы.
+            if (a->pValue)
+                *static_cast<char *>(a->pValue) = h == 3 ? 1 : h;
+            a->ulValueLen = 1;
+            return CKR_OK;
+        };
+        QVariantList rows;
+        QVERIFY(pkcs11::listTokenObjects(&fns, 1, true, rows));
+        QCOMPARE(rows.size(), 3);
+        QMap<QString, QString> classes;
+        for (const QVariant &value : rows) {
+            const auto row = value.toMap();
+            classes.insert(row.value("idHex").toString(), row.value("keyClass").toString());
+        }
+        QCOMPARE(classes.value("01"), QStringLiteral("ключевая пара"));
+        QCOMPARE(classes.value("02"), QStringLiteral("только закрытый ключ"));
+        QCOMPARE(classes.value("04"), QStringLiteral("только открытый ключ"));
+    }
+
+    void containerModes()
+    {
+        // Перечисляем пары имён CapiLite. Только режим PKCS#11 даёт CKA_ID
+        // из имени и не требует открытия контейнера для чтения сертификата.
+        static QList<QByteArray> opened;
+        opened.clear();
+        capi::Api provider;
+        provider.enumProviders = [](capi::Dword index, capi::Dword *, capi::Dword,
+                                    capi::Dword *type, char *name, capi::Dword *size) -> capi::Bool {
+            if (index != 0 || (name && *size < sizeof("test")))
+                return false;
+            *type = capi::ProvGost2012_256;
+            *size = sizeof("test");
+            if (name)
+                std::memcpy(name, "test", *size);
+            return true;
+        };
+        provider.acquireContext = [](capi::CryptProv *p, const char *name, const char *,
+                                     capi::Dword, capi::Dword) -> capi::Bool {
+            *p = 1;
+            if (name)
+                opened.append(name);
+            return true;
+        };
+        provider.releaseContext = [](capi::CryptProv, capi::Dword) { return 1; };
+        provider.getProvParam = [](capi::CryptProv, capi::Dword param, capi::Byte *out,
+                                   capi::Dword *size, capi::Dword flags) -> capi::Bool {
+            if (param != capi::PpEnumContainers)
+                return false;
+            static const QList<QByteArray> names = {
+                QByteArrayLiteral("PKCS11_Rutoken\0reader/ID_A0"),
+                QByteArrayLiteral("rutoken_fkc\0reader/ID_B0"),
+                QByteArrayLiteral("rutoken_ecp\0reader/ID_C0"),
+                QByteArrayLiteral("\0NFC/pkcs11/ID_D0")
+            };
+            static int next;
+            if (flags & capi::CryptFirst)
+                next = 0;
+            if (next >= names.size())
+                return false;
+            const auto &entry = names.at(next++);
+            if (*size < capi::Dword(entry.size()))
+                return false;
+            *size = entry.size();
+            std::memcpy(out, entry.constData(), *size);
+            return true;
+        };
+        provider.openSystemStore = [](capi::CryptProv, const char *) -> capi::CertStore { return nullptr; };
+        provider.getUserKey = [](capi::CryptProv, capi::Dword, capi::CryptKey *) { return 0; };
+        provider.getKeyParam = [](capi::CryptKey, capi::Dword, capi::Byte *, capi::Dword *,
+                                  capi::Dword) { return 0; };
+        provider.destroyKey = [](capi::CryptKey) { return 1; };
+
+        const auto result = capi::scan(provider, QString(), {capi::ProvGost2012_256});
+        const auto rows = result.value("containers").toList();
+        QCOMPARE(rows.size(), 4);
+        QStringList ids, modes;
+        for (const auto &row : rows) {
+            const auto container = row.toMap();
+            modes.append(container.value("mediaMode").toString());
+            ids.append(container.value("keyIdHex").toString());
+        }
+        QVERIFY(!modes.contains(QString()));
+        QCOMPARE(modes.at(0), modes.at(3));
+        modes.removeDuplicates();
+        QCOMPARE(modes.size(), 3);
+        QCOMPARE(ids, (QStringList{"a0", "", "", "d0"}));
+        QCOMPARE(opened, (QList<QByteArray>{"reader/ID_B0", "reader/ID_C0"}));
     }
 
     void groupCopiesAndReuseId()

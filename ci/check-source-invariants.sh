@@ -247,22 +247,14 @@ grep -Fq 'opacity: enabled ? 1.0 : 0.4' "$CRYPTOPRO_CONTAINER_PAGE"
 # Предупреждение о цене нескольких провайдеров стоит рядом с самим выбором.
 grep -Fq 'especially over NFC' "$SETTINGS_PAGE"
 
-# Режим носителя (ФКН / активный токен / CSP) закодирован в уникальном имени и
-# показывается в карточке: без него две записи об одном устройстве неотличимы.
-grep -Fq 'QString containerMediaMode(const Container &container)' "$CRYPTOPRO_SOURCE"
-grep -Fq 'row.insert(QStringLiteral("mediaMode"), containerMediaMode(container));' "$CRYPTOPRO_SOURCE"
+# Выдачу режима и CKA_ID, а также пропуск открытия контейнеров режима PKCS#11
+# проверяет QtTest (Regressions::containerModes) на вызовах CapiLite.
 grep -Fq 'qsTr("medium: %1").arg(modelData.uniqueText)' "$TOKEN_PAGE"
 # Контейнер режима PKCS#11 — это та же ключевая пара: сопоставление идёт по
 # CKA_ID, выведенному ИЗ ИМЕНИ контейнера, без открытия контейнера и без PIN.
 # Алгоритм и замеры, на которых он стоит, — docs/OBJECT_MODEL.md.
-grep -Fq 'QString containerKeyIdHex(const Container &container)' "$CRYPTOPRO_SOURCE"
-grep -Fq 'row.insert(QStringLiteral("keyIdHex"),' "$CRYPTOPRO_SOURCE"
 grep -Fq 'function normalizedKeyId(hex)' "$TOKEN_PAGE"
 grep -Fq 'keys[bound[b]] = page.keyWithContainer(keys[bound[b]], container)' "$TOKEN_PAGE"
-# Контейнер режима PKCS#11 НЕ открывается: пара и её сертификат видны через
-# PKCS#11 дешевле, а сопоставление идёт по CKA_ID из имени. Открытие контейнера
-# — самая дорогая операция прохода, по NFC особенно.
-grep -Fq 'if (containerMediaMode(container) == QStringLiteral("режим PKCS#11")) {' "$CRYPTOPRO_SOURCE"
 grep -Fq 'bothId[boundId] = true' "$TOKEN_PAGE"
 grep -Fq 'function relabelDualSource(list, bothDer, bothKey, bothId)' "$TOKEN_PAGE"
 # Запрос на сертификат через КриптоПро выключен: объекты, которые создаёт

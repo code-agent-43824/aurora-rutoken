@@ -38,32 +38,9 @@ const int MaxHelperInputBytes = 64 * 1024;
 const int HelperTimeoutMs = 30000;
 const char HelperMarker[] = "RUTOKEN_CRYPTOPRO_JSON:";
 
-struct Api
-{
-    capi::CryptEnumProvidersAFn enumProviders = nullptr;
-    capi::CryptAcquireContextAFn acquireContext = nullptr;
-    capi::CryptReleaseContextFn releaseContext = nullptr;
-    capi::CryptGetProvParamFn getProvParam = nullptr;
-    // Необязательные: без них остаётся только хранилище «MY».
-    capi::CryptGetUserKeyFn getUserKey = nullptr;
-    capi::CryptGetKeyParamFn getKeyParam = nullptr;
-    capi::CryptDestroyKeyFn destroyKey = nullptr;
-    capi::CryptExportKeyFn exportKey = nullptr;
-    // Только для helper-режима записи (v1.3).
-    capi::CryptGenKeyFn genKey = nullptr;
-    capi::CryptSetProvParamFn setProvParam = nullptr;
-    // Код последней ошибки провайдера: без него сообщения о неудаче — догадки.
-    capi::GetLastErrorFn getLastError = nullptr;
-    capi::CertStrToNameAFn strToName = nullptr;
-    capi::CryptExportPublicKeyInfoFn exportPublicKeyInfo = nullptr;
-    capi::CryptSignAndEncodeCertificateFn signAndEncode = nullptr;
-    capi::CertOpenSystemStoreAFn openSystemStore = nullptr;
-    capi::CertEnumCertificatesInStoreFn enumCertificates = nullptr;
-    capi::CertGetCertificateContextPropertyFn getCertificateProperty = nullptr;
-    capi::CertFreeCertificateContextFn freeCertificate = nullptr;
-    capi::CryptAcquireCertificatePrivateKeyFn acquireCertificateKey = nullptr;
-    capi::CertCloseStoreFn closeStore = nullptr;
-};
+using capi::Api;
+
+enum class MediaMode { Unknown, Fkc, Active, Csp };
 
 struct Container
 {
@@ -72,6 +49,7 @@ struct Container
     QString uniqueName;
     QString friendlyName;
     QString displayName;
+    MediaMode mode = MediaMode::Unknown;
 };
 
 // Провайдер как его вернул CryptEnumProviders: имя и тип. Открывать контекст на
@@ -208,11 +186,9 @@ bool isProviderKeyAliasContainer(const Container &container)
 // разобранным частям: форма имени зависит от флагов перечисления, а маркер — нет.
 // Источник: dev.rutoken.ru, «Режимы работы ключевых носителей Рутокен с КриптоПро CSP».
 //
-// Ключ режима по любой строке с именем носителя, считывателя или контейнера.
-// Пустая строка означает «это вообще не про Рутокен»: так отсеиваются
-// программные хранилища (HDIMAGE, реестр, облако, каталог) и посторонние
-// считыватели — в приложении они не нужны, работаем только с токеном.
-QString mediaModeKey(const QString &text)
+// Принадлежность Рутокену проверяет isRutokenContainer. В имени может
+// отсутствовать маркер режима, например у считывателя NFC.
+MediaMode mediaModeKey(const QString &text)
 {
     const QString haystack = text.toLower();
     // Литерал маркера активного токена собран из двух частей намеренно: инвариант
@@ -220,34 +196,26 @@ QString mediaModeKey(const QString &text)
     // незаметно смешать два backend'а. Здесь это лишь имя носителя, не вызов.
     const QString activeMarker = QStringLiteral("pkcs") + QStringLiteral("11");
     if (haystack.contains(QStringLiteral("fkc")))
-        return QStringLiteral("fkc");
+        return MediaMode::Fkc;
     if (haystack.contains(activeMarker))
-        return QStringLiteral("active");
+        return MediaMode::Active;
     if (haystack.contains(QStringLiteral("rutoken")))
-        return QStringLiteral("csp");
-    return QString();
+        return MediaMode::Csp;
+    return MediaMode::Unknown;
 }
 
 // Названия ровно те, которыми режимы называет приложение КриптоПро CSP на
 // Авроре (подтверждено владельцем 2026-08-03). Свой словарь здесь не нужен:
 // пользователь сверяет наш экран с экраном КриптоПро. Одна и та же функция
-// подписывает и карточку объекта, и пункт формы создания — иначе владелец не
-// смог бы сверить «что выбрал» с «что получилось».
-QString mediaModeTitle(const QString &key)
+// подписывает карточку объекта и результат создания контейнера.
+QString mediaModeTitle(MediaMode mode)
 {
-    if (key == QStringLiteral("fkc"))
+    if (mode == MediaMode::Fkc)
         return QStringLiteral("режим ФКН");
-    if (key == QStringLiteral("active"))
+    if (mode == MediaMode::Active)
         return QStringLiteral("режим PKCS#11");
+    // При отсутствии маркера сохраняем прежнюю подпись пассивного режима.
     return QStringLiteral("режим CSP");
-}
-
-QString containerMediaMode(const Container &container)
-{
-    // У контейнера маркера может не быть вовсе — тогда это пассивный режим:
-    // имя выбирал программный провайдер, а не носитель.
-    return mediaModeTitle(mediaModeKey(container.uniqueName.isEmpty()
-                                       ? container.friendlyName : container.uniqueName));
 }
 
 // Кандидат `CKA_ID` ключевой пары PKCS#11, которой принадлежит этот контейнер,
@@ -331,8 +299,10 @@ QVector<Container> enumerateContainers(const Api &api, capi::CryptProv provider,
         container.uniqueName = first;
         container.friendlyName = second;
         container.displayName = second.isEmpty() ? first : second;
-        if (isRutokenContainer(container) && !isProviderKeyAliasContainer(container))
+        if (isRutokenContainer(container) && !isProviderKeyAliasContainer(container)) {
+            container.mode = mediaModeKey(first.isEmpty() ? second : first);
             out.append(container);
+        }
         flags &= ~capi::CryptFirst;
     }
     return out;
@@ -680,8 +650,10 @@ QVariantMap buildCertificateRow(const QByteArray &der, const QString &provider,
     return row;
 }
 
-QVariantMap scan(const Api &api, const QString &libraryPath,
-                 const QList<int> &allowedProviderTypes)
+} // namespace
+
+QVariantMap capi::scan(const Api &api, const QString &libraryPath,
+                       const QList<int> &allowedProviderTypes)
 {
     // Длительность прохода видна в статусе: чтение через CAPI дорогое, и без
     // числа «быстрее/медленнее» можно оценивать только на глаз.
@@ -783,13 +755,12 @@ QVariantMap scan(const Api &api, const QString &libraryPath,
             row.insert(QStringLiteral("readerName"), containerReaderName(container));
             // Режим носителя виден в карточке: пока он не показан, две записи об
             // одном устройстве неотличимы друг от друга на глаз.
-            row.insert(QStringLiteral("mediaMode"), containerMediaMode(container));
+            row.insert(QStringLiteral("mediaMode"), mediaModeTitle(container.mode));
             // Ключ сопоставления с ключевой парой PKCS#11 — только для носителя
             // режима PKCS#11: у контейнеров режимов CSP и ФКН пары PKCS#11
             // может не быть вовсе, и правило имени к ним не проверено.
             row.insert(QStringLiteral("keyIdHex"),
-                       containerMediaMode(container)
-                       == QStringLiteral("режим PKCS#11")
+                       container.mode == MediaMode::Active
                        ? containerKeyIdHex(container) : QString());
             row.insert(QStringLiteral("provider"), container.provider);
             row.insert(QStringLiteral("providerType"), container.providerType);
@@ -927,7 +898,7 @@ QVariantMap scan(const Api &api, const QString &libraryPath,
         // без обращения к носителю (docs/OBJECT_MODEL.md). Открытие контейнера
         // — самая дорогая операция прохода, по NFC особенно, и на таких
         // контейнерах она не добавляет ни одного объекта.
-        if (containerMediaMode(container) == QStringLiteral("режим PKCS#11")) {
+        if (container.mode == MediaMode::Active) {
             logicalContainerScanned[logicalIndex] = true;
             continue;
         }
@@ -1121,6 +1092,8 @@ QVariantMap scan(const Api &api, const QString &libraryPath,
                     .arg(elapsedMs / 1000.0, 0, 'f', 1));
     return result;
 }
+
+namespace {
 
 // Загружает CapiLite и разрешает нужные символы. Общая часть чтения и записи.
 bool loadCapi(QLibrary &library, Api &api, QString &libraryPath)
@@ -1613,7 +1586,7 @@ QVariantMap executeScan(const QList<int> &allowedProviderTypes)
         return result;
     }
 
-    QVariantMap result = scan(api, libraryPath, allowedProviderTypes);
+    QVariantMap result = capi::scan(api, libraryPath, allowedProviderTypes);
     result.insert(QStringLiteral("loadedLibraries"),
                   loadedCryptoProLibraries(library.fileName()));
     result.insert(QStringLiteral("available"), true);
